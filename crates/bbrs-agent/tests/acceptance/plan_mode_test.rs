@@ -7,13 +7,13 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use async_trait::async_trait;
 use bbrs_agent::context::{SystemPromptCache, build_system_prompt};
 use bbrs_agent::plan::tools::{EnterPlanModeTool, ExitPlanModeTool};
 use bbrs_protocol::events::ToolCategory;
 use bbrs_tools::Tool;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_types::tool::ToolResult;
-use async_trait::async_trait;
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------

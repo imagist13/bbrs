@@ -1645,6 +1645,7 @@ mod tests_handle_command {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use async_trait::async_trait;
     use bbrs_config::compact::CompactConfig;
     use bbrs_protocol::events::ToolCategory;
     use bbrs_providers::error::ProviderError;
@@ -1654,7 +1655,6 @@ mod tests_handle_command {
     use bbrs_types::llm::{LlmEvent, LlmRequest};
     use bbrs_types::message::{ContentBlock, ImageInputCapability, ImageUrl, Message, Role, StopReason, TokenUsage};
     use bbrs_types::tool::ToolResult;
-    use async_trait::async_trait;
     use serde_json::{Value, json};
     use tokio::sync::mpsc::{Receiver, channel};
 
@@ -2619,6 +2619,7 @@ mod tests_tool_policy_enforcement {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use async_trait::async_trait;
     use bbrs_protocol::events::ToolCategory;
     use bbrs_providers::error::ProviderError;
     use bbrs_providers::provider::LlmProvider;
@@ -2627,7 +2628,6 @@ mod tests_tool_policy_enforcement {
     use bbrs_types::llm::{LlmEvent, LlmRequest};
     use bbrs_types::message::{ContentBlock, ImageInputCapability};
     use bbrs_types::tool::ToolResult;
-    use async_trait::async_trait;
     use serde_json::{Value, json};
 
     use super::{AgentEngine, CacheBreakDetector, CompactLevel, CompactState, ProviderCompat};

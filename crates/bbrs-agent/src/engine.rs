@@ -29,6 +29,7 @@ use crate::tool_call::{
 };
 use crate::tool_policy::ToolPolicy;
 use crate::turn::{FinalizationReason, ToolLoopWarning, TurnGuardAction, TurnGuards, TurnKind, TurnOutcome};
+use anyhow::{Error as AnyhowError, Result as AnyhowResult};
 use bbrs_compact::CompactLevel;
 use bbrs_config::compact::CompactConfig;
 use bbrs_config::compat::ProviderCompat;
@@ -43,7 +44,6 @@ use bbrs_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
 use bbrs_types::message::{ContentBlock, ImageInputCapability, Message, Role, StopReason, TokenUsage};
 use bbrs_types::skill_types::{ContextModifier, PlanModeTransition, effort_to_string};
 use bbrs_types::tool::ToolDef;
-use anyhow::{Error as AnyhowError, Result as AnyhowResult};
 use chrono::Utc;
 use serde_json::to_string;
 use tokio::sync::mpsc::Receiver;

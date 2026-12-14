@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use async_trait::async_trait;
 use bbrs_agent::plan::prompt::plan_mode_instructions;
 use bbrs_agent::plan::tools::{EnterPlanModeTool, ExitPlanModeTool};
 use bbrs_protocol::events::ToolCategory;
 use bbrs_tools::Tool;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_types::skill_types::PlanModeTransition;
-use async_trait::async_trait;
 use serde_json::json;
 
 // ---------------------------------------------------------------------------

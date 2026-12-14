@@ -2,6 +2,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use bbrs_agent::engine::AgentEngine;
 use bbrs_agent::error::AgentError;
 use bbrs_agent::output::OutputSink;
@@ -11,7 +12,6 @@ use bbrs_providers::{LlmProvider, ProviderError};
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_types::llm::{LlmEvent, LlmRequest};
 use bbrs_types::message::{ContentBlock, Message, Role, StopReason, TokenUsage};
-use async_trait::async_trait;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::sync::mpsc;

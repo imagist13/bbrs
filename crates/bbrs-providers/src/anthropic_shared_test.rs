@@ -4,12 +4,12 @@ use super::*;
 mod tests {
     use super::*;
 
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use bbrs_config::compat::{MessageCompat, ToolCompat};
     use bbrs_config::schema::legalize_json_schema;
     use bbrs_types::message::ImageUrl;
     use bbrs_types::tool::ToolDef;
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
 
     /// Compat with merge but no alternation — matches pre-compat behavior

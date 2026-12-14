@@ -5,11 +5,11 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use async_trait::async_trait;
     use bbrs_config::config::{CliArgs, McpServerConfig, TransportType};
     use bbrs_protocol::events::ToolCategory;
     use bbrs_tools::Tool;
     use bbrs_types::tool::ToolResult;
-    use async_trait::async_trait;
     use serde_json::{Value, json};
 
     use crate::output::OutputSink;

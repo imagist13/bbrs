@@ -2,12 +2,12 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use bbrs_agent::spawner::{AgentSpawner, SubAgentConfig};
 use bbrs_agent::tool_policy::ToolPolicy;
 use bbrs_providers::{LlmProvider, ProviderError};
 use bbrs_types::llm::{LlmEvent, LlmRequest};
 use bbrs_types::message::{StopReason, TokenUsage};
-use async_trait::async_trait;
 use common::{MockLlmProvider, test_config};
 use tokio::sync::mpsc;
 

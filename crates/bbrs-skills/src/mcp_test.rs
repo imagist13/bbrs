@@ -7,10 +7,10 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
     use bbrs_mcp::manager::McpManager;
     use bbrs_mcp::protocol::{JsonRpcRequest, JsonRpcResponse};
     use bbrs_mcp::transport::{McpError, McpTransport};
-    use async_trait::async_trait;
     use std::sync::Mutex;
 
     // -----------------------------------------------------------------------
