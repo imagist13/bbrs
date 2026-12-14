@@ -1,75 +1,41 @@
-# bbrs TUI
+# bbrs-tui
 
-This directory contains the React + Ink terminal UI for bbrs.
+`bbrs-tui` is the Ink terminal interface for the bbrs coding agent.
 
-The terminal presentation is an Ink-based fork adapted from the MIT-licensed
-mini-kode UI. See `THIRD_PARTY_NOTICES.md`.
+The project is forked from the MIT-licensed
+[mini-kode](https://github.com/minmaxflow/mini-kode) project and adapted so
+the presentation layer talks to `bbrs --json-stream` instead of using
+mini-kode's OpenAI agent implementation.
 
-```text
-tui/
-├── package.json
-├── bun.lock
-├── tsconfig.json
-├── src/
-│   ├── main.tsx
-│   ├── app.tsx
-│   ├── protocol/
-│   ├── runtime/
-│   ├── state/
-│   ├── services/
-│   ├── components/
-│   └── theme/
-└── tests/
-    ├── components/
-    ├── protocol/
-    ├── runtime/
-    └── state/
-```
+The original mini-kode copyright and license remain in `LICENSE`.
 
-The UI never imports provider, tool, MCP, or agent internals. It communicates
-with `bbrs --json-stream` over NDJSON.
-
-`src/components` and `src/theme` form the reusable presentation layer. They
-receive view models and callbacks and do not know about child processes or the
-Rust Agent internals.
-
-## Development
+## Run
 
 ```bash
-cd tui
 bun install
 bun run mock
 ```
 
-The mock runtime exercises streaming text, tool approvals, Markdown, and
-terminal keyboard handling without requiring an API key.
-
-Run against the local Rust binary:
-
-```bash
-cd tui
-BBRS_BIN=/path/to/bbrs bun run start
-```
-
-PowerShell:
+Use a locally built bbrs binary:
 
 ```powershell
 $env:BBRS_BIN = "D:\path\to\bbrs.exe"
 bun run start
 ```
 
-Pass normal bbrs launch arguments after the script delimiter:
+Additional arguments are forwarded to the bbrs child process:
 
-```bash
-bun run start -- --resume latest
+```powershell
+bun run start -- --bbrs-bin D:\path\to\bbrs.exe --provider openai --model gpt-5
 ```
 
-## Checks
+## Development
 
 ```bash
-bun run typecheck
-bun test
+bun run lint
 bun run build
 ```
 
-All TypeScript tests live under `tests/`.
+The bbrs integration lives under `src/bbrs`. The Ink components in `src/ui`
+remain close to their upstream mini-kode structure so future upstream fixes
+are easier to compare and port.

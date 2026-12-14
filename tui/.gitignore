@@ -1,4 +1,12 @@
 node_modules/
 dist/
-.bun/
-*.log
+.env
+.env.local
+.env.*
+!.env.example
+.DS_Store 
+demo
+.mini-kode
+./claude
+.claude
+todo.md

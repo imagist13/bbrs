@@ -1,26 +1,77 @@
 {
-  "name": "@bbrs/tui",
+  "name": "bbrs-tui",
   "version": "0.1.0",
   "private": true,
+  "description": "The Ink-based terminal UI for bbrs",
   "type": "module",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "bbrs-tui": "dist/index.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/imagist13/bbrs.git"
+  },
+  "homepage": "https://github.com/imagist13/bbrs",
+  "license": "MIT",
+  "author": "bbrs contributors",
+  "keywords": [
+    "ai",
+    "bbrs",
+    "cli",
+    "coding-agent",
+    "ink",
+    "terminal-ui"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "main": "./dist/index.mjs",
+  "publishConfig": {
+    "access": "public"
+  },
+  "bugs": {
+    "url": "https://github.com/imagist13/bbrs/issues"
+  },
   "scripts": {
-    "start": "bun run src/main.tsx",
-    "mock": "bun run src/main.tsx --mock",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test tests",
-    "build": "bun run scripts/build.ts"
+    "start": "bun run src/index.ts",
+    "mock": "bun run src/index.ts --mock",
+    "dev": "DEV=true bun --watch run src/index.ts",
+    "build": "bun build src/index.ts --outfile dist/index.mjs --target=node --minify",
+    "test": "vitest run tests",
+    "lint": "tsc --noEmit",
+    "format": "prettier --write \"**/*.{ts,tsx,md}\"",
+    "prepublishOnly": "pnpm run build && pnpm run test",
+    "postpublish": "git tag v$(npm pkg get version | tr -d '\"') && git push origin v$(npm pkg get version | tr -d '\"')"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.2",
+    "@types/turndown": "^5.0.6",
     "chalk": "^5.6.2",
+    "commander": "^12.1.0",
     "diff": "^8.0.2",
-    "ink": "^6.3.1",
+    "fuzzysort": "^3.1.0",
+    "glob": "^11.0.3",
+    "ink": "6.8.0",
     "marked": "^16.0.0",
-    "react": "19.2.0"
+    "openai": "^5.23.1",
+    "react": "^19.2.0",
+    "react-devtools-core": "^6.1.2",
+    "turndown": "^7.2.2",
+    "use-effect-event": "^2.0.3",
+    "zod": "^3.25.76",
+    "zod-to-json-schema": "^3.24.6"
   },
   "devDependencies": {
-    "@types/bun": "latest",
-    "@types/node": "latest",
-    "@types/react": "19.2.0",
-    "typescript": "^5.9.3"
+    "@types/node": "^24.5.2",
+    "@types/react": "^19.2.0",
+    "ink-testing-library": "^4.0.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
   }
 }
