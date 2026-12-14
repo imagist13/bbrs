@@ -43,7 +43,7 @@
     "dev": "DEV=true bun --watch run src/index.ts",
     "build": "bun build src/index.ts --outfile dist/index.mjs --target=node --minify",
     "package:release": "bun run scripts/package.ts",
-    "test": "vitest run tests",
+    "test": "vitest run",
     "lint": "tsc --noEmit",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "prepublishOnly": "pnpm run build && pnpm run test",

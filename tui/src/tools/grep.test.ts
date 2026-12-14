@@ -169,10 +169,18 @@ describe("GrepTool", () => {
   it("should find TOOL_PROMPT in grep.ts file", async () => {
     const res = await GrepTool.execute(
       { pattern: "TOOL_PROMPT", glob: "src/tools/grep.ts" },
-      { cwd: process.cwd(), approvalMode: "default", sessionId: "test-session" },
+      {
+        cwd: process.cwd(),
+        approvalMode: "default",
+        sessionId: "test-session",
+      },
     );
     if ("isError" in res) throw new Error("unexpected");
     expect(res.matches.length).toBeGreaterThan(0);
-    expect(res.matches.some((m) => m.filePath.includes("src/tools/grep.ts"))).toBe(true);
+    expect(
+      res.matches.some((m) =>
+        m.filePath.endsWith(path.join("src", "tools", "grep.ts")),
+      ),
+    ).toBe(true);
   });
 });

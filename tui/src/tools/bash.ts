@@ -189,7 +189,8 @@ async function runCommand(
   if (signal?.aborted)
     return { isError: true, isAborted: true, message: "Aborted" };
   return new Promise((resolve) => {
-    const child = spawn("bash", ["-c", command], {
+    const shell = shellCommand(command);
+    const child = spawn(shell.executable, shell.args, {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -259,4 +260,18 @@ async function runCommand(
       resolveOnce({ isError: true, message: "Failed to start command" });
     });
   });
+}
+
+function shellCommand(command: string): {
+  executable: string;
+  args: string[];
+} {
+  if (process.platform === "win32") {
+    return {
+      executable: "powershell.exe",
+      args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+    };
+  }
+
+  return { executable: "bash", args: ["-c", command] };
 }

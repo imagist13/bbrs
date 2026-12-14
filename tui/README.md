@@ -46,9 +46,15 @@ available for development and troubleshooting.
 ## Development
 
 ```bash
+bun install --frozen-lockfile
 bun run lint
+bun run test
 bun run build
 ```
+
+`bun run test` runs all Vitest suites, including the UI component tests under
+`src/`. The same type-check, test, and build commands run in GitHub Actions on
+Windows, macOS, and Linux.
 
 The bbrs integration lives under `src/bbrs`. The Ink components in `src/ui`
 remain close to their upstream mini-kode structure so future upstream fixes

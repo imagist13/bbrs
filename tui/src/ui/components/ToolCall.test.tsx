@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { describe, it, expect, vi } from "vitest";
 import { render } from "ink-testing-library";
 import { ToolCallView } from "./ToolCallView";
@@ -34,19 +36,21 @@ describe("ToolCall component", () => {
   });
 
   it("renders permission_required for fs", () => {
+    const cwd = path.resolve("test-project");
+    const target = path.join(cwd, "tmp", "x");
     const call = make({
       toolName: "fileEdit",
       requestId: "perm",
       status: "permission_required",
       uiHint: {
         kind: "fs",
-        path: "/tmp/x",
+        path: target,
         message: "Missing write grant",
       },
     });
-    const { lastFrame } = render(<ToolCallView call={call} cwd="/test" />);
+    const { lastFrame } = render(<ToolCallView call={call} cwd={cwd} />);
     expect(lastFrame()).toContain("Permission required");
-    expect(lastFrame()).toContain("/tmp/x");
+    expect(lastFrame()).toContain(path.join("tmp", "x"));
   });
 
   it("renders error view", () => {
