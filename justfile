@@ -144,21 +144,12 @@ version:
 clean:
     @just _run "{{ cargo }} clean"
 
-# ── Pre-push gate (lint-fix, format, auto-commit fixes, test, then push) ─
-push *ARGS: lint-fix fmt _auto-commit-fixes test hakari-verify
+# ── Push ──────────────────────────────────────────────────────────────────
+# GitHub Actions validates Rust and TUI changes after the push.
+push *ARGS:
     git push {{ ARGS }}
 
-# Auto-commit any fmt/clippy fixes. Split by shell so the Windows path works
-# with the built-in Windows PowerShell as well as PowerShell 7.
-[unix]
-_auto-commit-fixes:
-    @git add -A
-    @git diff --cached --quiet || git commit -m "chore: auto-commit lint/fmt fixes in just push recipe"
-
-[windows]
-_auto-commit-fixes:
-    @git add -A
-    @git diff --cached --quiet; if ($LASTEXITCODE -eq 1) { git commit -m "chore: auto-commit lint/fmt fixes in just push recipe" } elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-# ── All checks (mirrors CI exactly) ───────────────────────────────────────
+# ── Optional full local Rust checks ───────────────────────────────────────
+# Normal development relies on GitHub Actions; use this only when an explicit
+# local Rust check is wanted. It does not include the TUI suite.
 check-all: fmt-check lint test-ci hakari-verify audit
