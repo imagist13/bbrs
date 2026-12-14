@@ -9,11 +9,11 @@ vx_version = "0.8.15"
 platform = "x86_64-pc-windows-msvc"
 
 [tools.just]
-version = "1.48.1"
+version = "1.57.0"
 source = "generic"
-resolved_from = "1.48.1"
+resolved_from = "1.57.0"
 ecosystem = "generic"
-download_url = "https://github.com/casey/just/releases/download/1.48.1/just-1.48.1-x86_64-pc-windows-msvc.zip"
+download_url = "https://github.com/casey/just/releases/download/1.57.0/just-1.57.0-x86_64-pc-windows-msvc.zip"
 
 [tools.rust]
 version = "1.95.0"
