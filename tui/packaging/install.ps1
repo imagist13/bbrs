@@ -90,5 +90,43 @@ namespace Buckyball {
     }
 }
 
+$defaultInstallDirectory = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Programs\Buckyball"
+$npmDirectory = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "npm"
+$machinePathEntries = @(([Environment]::GetEnvironmentVariable("Path", "Machine") -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }))
+$npmDirectoryIsPersistent = $false
+
+foreach ($entry in @($pathEntries) + @($machinePathEntries)) {
+    try {
+        $normalizedEntry = [IO.Path]::GetFullPath($entry).TrimEnd([char[]]@("\", "/"))
+        if ([string]::Equals($normalizedEntry, $npmDirectory.TrimEnd([char[]]@("\", "/")), [StringComparison]::OrdinalIgnoreCase)) {
+            $npmDirectoryIsPersistent = $true
+            break
+        }
+    } catch {
+        Write-Verbose "Ignoring malformed PATH entry: $entry"
+    }
+}
+
+# Some terminal hosts retain the PATH they had before installation. A forwarding
+# shim in an already-persistent command directory makes the installation visible
+# to those hosts without asking the user to restart the desktop application.
+if (
+    $npmDirectoryIsPersistent -and
+    (Test-Path -LiteralPath $npmDirectory -PathType Container) -and
+    [string]::Equals(
+        $InstallDirectory.TrimEnd([char[]]@("\", "/")),
+        $defaultInstallDirectory.TrimEnd([char[]]@("\", "/")),
+        [StringComparison]::OrdinalIgnoreCase
+    )
+) {
+    $shimPath = Join-Path $npmDirectory "buckyball.cmd"
+    $shimContent = @(
+        "@echo off"
+        '"%LOCALAPPDATA%\Programs\Buckyball\buckyball.exe" %*'
+        "exit /b %ERRORLEVEL%"
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($shimPath, "$shimContent`r`n", [Text.Encoding]::ASCII)
+}
+
 Write-Host "Buckyball installed to $InstallDirectory"
 Write-Host "Open a new terminal and run: buckyball"
