@@ -82,6 +82,11 @@ jobs:
           setup: 'true'
           cache: 'true'
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
       - name: Add cross-compile target
         run: rustup target add ${{ matrix.target }}
 
@@ -108,27 +113,17 @@ jobs:
             vx cargo build --release --target ${{ matrix.target }} -p bbrs-cli
           fi
 
-      - name: Package binary (Unix)
-        if: runner.os != 'Windows'
+      - name: Package terminal application
         shell: bash
         env:
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
-          mkdir -p dist
-          ARCHIVE="bbrs-v${VERSION}-${{ matrix.target }}.tar.gz"
-          tar -C target/${{ matrix.target }}/release -czf "dist/${ARCHIVE}" ${{ matrix.binary_name }}
+          bun run tui/scripts/package.ts \
+            --reuse-core \
+            --target "${{ matrix.target }}" \
+            --version "${VERSION}"
+          ARCHIVE="$(basename dist/buckyball-v${VERSION}-${{ matrix.target }}.*)"
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
-
-      - name: Package binary (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.prepare-release.outputs.version }}
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $archive = "bbrs-v${env:VERSION}-${{ matrix.target }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" -DestinationPath "dist/${archive}" -Force
-          "ARCHIVE=${archive}" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v7

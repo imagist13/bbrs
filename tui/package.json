@@ -1,6 +1,6 @@
 {
   "name": "bbrs-tui",
-  "version": "0.1.0",
+  "version": "0.2.11",
   "private": true,
   "description": "The Ink-based terminal UI for bbrs",
   "type": "module",
@@ -10,7 +10,7 @@
     "LICENSE"
   ],
   "bin": {
-    "bbrs-tui": "dist/index.mjs"
+    "buckyball": "dist/index.mjs"
   },
   "repository": {
     "type": "git",
@@ -42,6 +42,7 @@
     "mock": "bun run src/index.ts --mock",
     "dev": "DEV=true bun --watch run src/index.ts",
     "build": "bun build src/index.ts --outfile dist/index.mjs --target=node --minify",
+    "package:release": "bun run scripts/package.ts",
     "test": "vitest run tests",
     "lint": "tsc --noEmit",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",

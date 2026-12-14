@@ -51,6 +51,9 @@ build:
 build-release:
     @just _run "{{ cargo }} build --workspace --release"
 
+package:
+    @just _run "bun run tui/scripts/package.ts"
+
 # ── Test ───────────────────────────────────────────────────────────────────
 
 # Unit + integration tests with nextest (default profile — local dev)

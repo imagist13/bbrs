@@ -170,6 +170,8 @@ pub struct ProfileConfig {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+    /// Reference to an API key stored in the OS credential store.
+    pub credential: Option<String>,
     pub base_url: Option<String>,
     pub max_tokens: Option<u32>,
     pub max_turns: Option<usize>,
@@ -341,9 +343,20 @@ impl Config {
         // 3. Merge: global <- project
         let mut merged = merge_config_files(global, project);
 
-        // 4. If --profile specified, overlay profile settings
+        // 4. If --profile specified, capture its credential reference and overlay settings
+        let mut credential_profile = None;
         if let Some(profile_name) = &cli.profile {
-            merged = apply_profile(merged, profile_name)?;
+            if merged.profiles.contains_key(profile_name) {
+                let mut visited = Vec::new();
+                let profile = resolve_profile(&merged.profiles, profile_name, &mut visited)?;
+                credential_profile = profile.credential.or_else(|| Some(profile_name.clone()));
+                merged = apply_profile(merged, profile_name)?;
+            } else if crate::credentials::get_api_key(profile_name)?.is_some() {
+                // Credential-only profiles are created by the TUI setup flow.
+                credential_profile = Some(profile_name.clone());
+            } else {
+                anyhow::bail!("Unknown profile: '{profile_name}'");
+            }
         }
 
         // 5. Apply CLI overrides and resolve final config
@@ -389,7 +402,12 @@ impl Config {
         let system_prompt = cli.system_prompt.clone().or(merged.default.system_prompt.clone());
 
         // 6. Resolve API key: CLI > config file > env var
-        let api_key = resolve_api_key(cli.api_key.as_deref(), provider_config.api_key.as_deref(), provider)?;
+        let api_key = resolve_api_key(
+            cli.api_key.as_deref(),
+            provider_config.api_key.as_deref(),
+            credential_profile.as_deref(),
+            provider,
+        )?;
 
         // 7. Apply auto_approve from CLI
         let mut tools = merged.tools;
@@ -563,7 +581,12 @@ fn resolve_provider_alias(
     })
 }
 
-fn resolve_api_key(cli_key: Option<&str>, config_key: Option<&str>, provider: ProviderType) -> anyhow::Result<String> {
+fn resolve_api_key(
+    cli_key: Option<&str>,
+    config_key: Option<&str>,
+    credential_profile: Option<&str>,
+    provider: ProviderType,
+) -> anyhow::Result<String> {
     // CLI arg takes precedence
     if let Some(key) = cli_key {
         return Ok(key.to_string());
@@ -572,6 +595,13 @@ fn resolve_api_key(cli_key: Option<&str>, config_key: Option<&str>, provider: Pr
     // Config file value
     if let Some(key) = config_key {
         return Ok(key.to_string());
+    }
+
+    // OS credential store referenced by the active profile.
+    if let Some(profile) = credential_profile
+        && let Some(key) = crate::credentials::get_api_key(profile)?
+    {
+        return Ok(key);
     }
 
     // Env var fallback chain
@@ -822,6 +852,7 @@ fn merge_profiles(base: ProfileConfig, overlay: ProfileConfig) -> ProfileConfig 
         provider: overlay.provider.or(base.provider),
         model: overlay.model.or(base.model),
         api_key: overlay.api_key.or(base.api_key),
+        credential: overlay.credential.or(base.credential),
         base_url: overlay.base_url.or(base.base_url),
         max_tokens: overlay.max_tokens.or(base.max_tokens),
         max_turns: overlay.max_turns.or(base.max_turns),

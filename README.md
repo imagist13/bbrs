@@ -71,6 +71,31 @@ bbrs
 bbrs --help
 ```
 
+### Package the complete terminal application
+
+The distributable application includes both the terminal interface and its
+Rust engine:
+
+```bash
+bun run tui/scripts/package.ts
+```
+
+On Windows this writes `dist/buckyball-v<version>-win32-x64.zip`; Linux and
+macOS write a matching `.tar.gz`. Extract the archive, then install it once:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+On Linux and macOS run `./install.sh` instead. Open a new terminal and run
+`buckyball` from any directory. The installed launcher starts the bundled
+`buckyball-core` automatically. The installer adds the Windows application
+directory to the user PATH; on Linux and macOS it installs a `buckyball`
+command in `~/.local/bin`. Rust and Bun are needed only for packaging, not on
+the target machine.
+
+The GitHub Release workflow uses the same packager for all supported targets.
+
 ## Runtime Limits
 
 `max_turns` is the broad model-turn limit per run. It is unset by default,

@@ -156,6 +156,24 @@ pub(crate) enum AuthAction {
     Login,
     /// Logout (remove saved OAuth credentials)
     Logout,
+    /// Store an API key in the OS credential manager, read from stdin
+    SetApiKey {
+        /// Profile name used to scope the credential
+        #[arg(long)]
+        profile: String,
+    },
+    /// Remove an API key from the OS credential manager
+    RemoveApiKey {
+        /// Profile name used to scope the credential
+        #[arg(long)]
+        profile: String,
+    },
+    /// Check whether a profile has an API key in the OS credential manager
+    Status {
+        /// Profile name used to scope the credential
+        #[arg(long)]
+        profile: String,
+    },
 }
 
 #[derive(Subcommand)]

@@ -285,14 +285,14 @@ mod tests {
     #[test]
     fn test_api_key_from_cli_arg() {
         // CLI key takes highest priority regardless of other sources.
-        let result = resolve_api_key(Some("cli-key"), Some("config-key"), ProviderType::Anthropic).unwrap();
+        let result = resolve_api_key(Some("cli-key"), Some("config-key"), None, ProviderType::Anthropic).unwrap();
         assert_eq!(result, "cli-key");
     }
 
     #[test]
     fn test_api_key_from_config() {
         // When CLI key is absent, config file key should be used.
-        let result = resolve_api_key(None, Some("config-key"), ProviderType::Anthropic).unwrap();
+        let result = resolve_api_key(None, Some("config-key"), None, ProviderType::Anthropic).unwrap();
         assert_eq!(result, "config-key");
     }
 
@@ -310,7 +310,7 @@ mod tests {
         // Only fails if OAuth credentials file is also absent, which is true in CI.
         // We accept either an error OR an empty key (Bedrock/Vertex path), but for
         // Anthropic with no key at all the function should return an error.
-        let result = resolve_api_key(None, None, ProviderType::Anthropic);
+        let result = resolve_api_key(None, None, None, ProviderType::Anthropic);
 
         // The result is either an error (no OAuth file) or Ok (OAuth file found).
         // We can only assert the error path reliably when the OAuth file is absent.
@@ -325,14 +325,14 @@ mod tests {
     #[test]
     fn test_api_key_bedrock_returns_empty_without_key() {
         // Bedrock uses AWS credentials, so an empty key is the expected success value.
-        let result = resolve_api_key(None, None, ProviderType::Bedrock).unwrap();
+        let result = resolve_api_key(None, None, None, ProviderType::Bedrock).unwrap();
         assert_eq!(result, "");
     }
 
     #[test]
     fn test_api_key_vertex_returns_empty_without_key() {
         // Vertex uses GCP credentials, so an empty key is the expected success value.
-        let result = resolve_api_key(None, None, ProviderType::Vertex).unwrap();
+        let result = resolve_api_key(None, None, None, ProviderType::Vertex).unwrap();
         assert_eq!(result, "");
     }
 

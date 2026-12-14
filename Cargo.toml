@@ -23,6 +23,9 @@ license = "Apache-2.0"
 repository = "https://github.com/imagist13/bbrs.git"
 
 [workspace.dependencies]
+# OS credential storage
+keyring = "4.2.0"
+
 # Internal crates
 bbrs-types     = { path = "crates/bbrs-types" }
 bbrs-protocol  = { path = "crates/bbrs-protocol" }

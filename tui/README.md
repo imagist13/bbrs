@@ -29,6 +29,20 @@ Additional arguments are forwarded to the bbrs child process:
 bun run start -- --bbrs-bin D:\path\to\bbrs.exe --provider openai --model gpt-5
 ```
 
+## Package
+
+Package the terminal interface together with the Rust engine:
+
+```powershell
+bun run scripts/package.ts
+```
+
+The archive in the repository's `dist/` directory contains the public
+`buckyball` launcher and its internal `buckyball-core` engine. The compiled
+launcher locates the engine beside itself, so users do not need Node, Bun,
+Rust, or a separate `BBRS_BIN` setting. `--bbrs-bin` and `BBRS_BIN` remain
+available for development and troubleshooting.
+
 ## Development
 
 ```bash

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useApp, useInput } from "ink";
+import { Text, useApp, useInput } from "ink";
 import { useEffectEvent } from "use-effect-event";
 
 import type { ApprovalMode } from "../config";
+import { AuthClient } from "../bbrs/auth-client";
 import { BbrsClient, MockBbrsClient, type BbrsSession } from "../bbrs/client";
 import type { BbrsEvent } from "../bbrs/protocol";
 import type { BbrsViewInfo } from "../bbrs/types";
@@ -15,14 +16,18 @@ import {
   type ToolCallTerminal,
 } from "../tools/runner.types";
 import type { LLMMessage } from "../sessions/types";
+import { lastProviderConfig, saveProviderPreference } from "../providers/preferences";
 import { Layout } from "./components/Layout";
 import { useAppState } from "./hooks/useAppState";
+import { ProviderSetup, type ProviderLaunchConfig } from "./onboarding/ProviderSetup";
+import { getCurrentTheme } from "./theme";
 
 export interface AppProps {
   cwd: string;
   approvalMode?: ApprovalMode;
   bbrsBinary?: string;
   bbrsArgs?: string[];
+  initialProfile?: string;
   mock?: boolean;
 }
 
@@ -31,6 +36,7 @@ export function App({
   approvalMode = "default",
   bbrsBinary = "bbrs",
   bbrsArgs = [],
+  initialProfile,
   mock = false,
 }: AppProps) {
   const { exit } = useApp();
@@ -40,6 +46,10 @@ export function App({
   const terminalTools = useRef(new Set<string>());
   const stderrLines = useRef<string[]>([]);
   const messageSequence = useRef(0);
+  const [launchArgs, setLaunchArgs] = useState<string[] | undefined>(
+    mock || initialProfile ? bbrsArgs : undefined,
+  );
+  const [resolvingPreferences, setResolvingPreferences] = useState(!mock && !initialProfile);
   const [runtimeInfo, setRuntimeInfo] = useState<BbrsViewInfo>({
     connection: "starting",
     runtimeLabel: mock ? "mock" : "local",
@@ -185,9 +195,12 @@ export function App({
   });
 
   useEffect(() => {
+    if (!launchArgs) {
+      return;
+    }
     const client: BbrsSession = mock
       ? new MockBbrsClient()
-      : new BbrsClient({ binary: bbrsBinary, args: bbrsArgs, cwd });
+      : new BbrsClient({ binary: bbrsBinary, args: launchArgs, cwd });
     clientRef.current = client;
     stderrLines.current = [];
     client.start({
@@ -201,7 +214,40 @@ export function App({
       clientRef.current = null;
       void client.close();
     };
-  }, [bbrsArgs.join("\0"), bbrsBinary, cwd, mock]);
+  }, [launchArgs, bbrsBinary, cwd, mock]);
+
+  useEffect(() => {
+    if (mock || initialProfile) {
+      setResolvingPreferences(false);
+      return;
+    }
+
+    let cancelled = false;
+    const saved = lastProviderConfig();
+    if (!saved) {
+      setResolvingPreferences(false);
+      return;
+    }
+
+    void new AuthClient(bbrsBinary, cwd)
+      .status(saved.profile)
+      .then((status) => {
+        if (cancelled) return;
+        if (status.api_key_configured) {
+          setLaunchArgs(buildLaunchArgs(bbrsArgs, saved));
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) {
+          setResolvingPreferences(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bbrsArgs, bbrsBinary, cwd, initialProfile, mock]);
 
   useInput(
     (_, key) => {
@@ -210,8 +256,17 @@ export function App({
         clientRef.current?.send({ type: "stop" });
       }
     },
-    { isActive: !state.toolCalls.some((call) => call.status === "permission_required") },
+    {
+      isActive:
+        launchArgs !== undefined &&
+        !state.toolCalls.some((call) => call.status === "permission_required"),
+    },
   );
+
+  const handleProviderReady = (config: ProviderLaunchConfig): void => {
+    saveProviderPreference(config);
+    setLaunchArgs(buildLaunchArgs(bbrsArgs, config));
+  };
 
   const handleSubmit = (value: string): void => {
     if (runtimeInfo.connection !== "ready") {
@@ -355,6 +410,21 @@ export function App({
     streamingText.current.delete(msgId);
   }
 
+  if (resolvingPreferences) {
+    return <Text color={getCurrentTheme().secondary}>Loading saved provider…</Text>;
+  }
+
+  if (!launchArgs) {
+    return (
+      <ProviderSetup
+        binary={bbrsBinary}
+        cwd={cwd}
+        onComplete={handleProviderReady}
+        onExit={() => void handleExit()}
+      />
+    );
+  }
+
   return (
     <Layout
       cwd={cwd}
@@ -370,6 +440,20 @@ export function App({
       onExecuteCommand={handleExecuteCommand}
     />
   );
+}
+
+function buildLaunchArgs(baseArgs: string[], config: ProviderLaunchConfig): string[] {
+  return [
+    ...baseArgs,
+    "--profile",
+    config.profile,
+    "--provider",
+    config.provider,
+    "--model",
+    config.model,
+    "--base-url",
+    config.baseUrl,
+  ];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
