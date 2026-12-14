@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-#[cfg(test)]
-use serde_json::Value;
 use tokio::sync::mpsc;
 
 use bbrs_types::llm::{LlmEvent, LlmRequest};
@@ -41,11 +39,6 @@ impl AnthropicProvider {
     fn build_inner(api_key: &str, base_url: &str, cache_enabled: bool, compat: &ProviderCompat) -> ComposedProvider {
         let transport = ProviderTransport::Anthropic(AnthropicTransport::new(api_key, base_url, cache_enabled));
         ComposedProvider::new(transport, compat.clone())
-    }
-
-    #[cfg(test)]
-    fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
-        self.inner.build_request_body(request)
     }
 }
 

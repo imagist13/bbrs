@@ -7,4 +7,5 @@ pub use registry::{
 };
 
 #[cfg(test)]
-pub use registry::clear_bundled_skills;
+#[path = "bundled_supplemental_test.rs"]
+mod bundled_supplemental_test;

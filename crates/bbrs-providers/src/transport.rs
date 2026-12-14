@@ -19,14 +19,6 @@ use crate::vertex::VertexTransportState;
 
 const MAX_JSON_ERROR_INSPECTION_BYTES: usize = 64 * 1024;
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WireProtocol {
-    OpenAiChat,
-    OpenAiResponses,
-    AnthropicMessages,
-}
-
 #[derive(Clone)]
 pub(crate) enum ProviderTransport {
     OpenAi(OpenAiTransport),
@@ -145,17 +137,6 @@ impl AnthropicTransport {
 }
 
 impl ProviderTransport {
-    #[cfg(test)]
-    pub(crate) fn wire_protocol(&self, compat: &ProviderCompat) -> WireProtocol {
-        match self {
-            Self::OpenAi(_) => match compat.openai_api_mode() {
-                OpenAiApiMode::ChatCompletions => WireProtocol::OpenAiChat,
-                OpenAiApiMode::Responses => WireProtocol::OpenAiResponses,
-            },
-            Self::Anthropic(_) | Self::Vertex(_) | Self::Bedrock(_) => WireProtocol::AnthropicMessages,
-        }
-    }
-
     pub(crate) fn retry_policy(&self) -> RetryPolicy {
         match self {
             Self::OpenAi(_) => RetryPolicy::new(MAX_STREAM_RETRIES, true, true, true),

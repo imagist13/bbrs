@@ -1,4 +1,11 @@
 use super::*;
+use serde_json::Value;
+
+impl AnthropicProvider {
+    fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
+        self.inner.build_request_body(request)
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -103,7 +103,7 @@ pub async fn prepare_bundled_skills() -> Vec<SkillMetadata> {
 /// Clears the registry first to guarantee idempotency — safe to call multiple
 /// times (useful in tests).
 pub fn init_bundled_skills() {
-    clear_bundled_skills_inner();
+    clear_bundled_skills();
     hello::register_hello_skill();
 }
 
@@ -297,21 +297,9 @@ fn resolve_skill_file_path(base_dir: &std::path::Path, rel_path: &str) -> std::i
     Ok(base_dir.join(normalized))
 }
 
-// ---------------------------------------------------------------------------
-// Test helpers (registry reset only — no test logic here)
-// ---------------------------------------------------------------------------
-
-fn clear_bundled_skills_inner() {
+/// Clears the registry before reinitializing it.
+pub(super) fn clear_bundled_skills() {
     registry().lock().expect("bundled skill registry lock poisoned").clear();
-}
-
-/// Clear the bundled skill registry.
-///
-/// Exposed for test isolation. Production code should use `init_bundled_skills()`
-/// which calls this internally.
-#[cfg(test)]
-pub fn clear_bundled_skills() {
-    clear_bundled_skills_inner();
 }
 
 // ---------------------------------------------------------------------------

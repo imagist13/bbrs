@@ -24,9 +24,5 @@ mod permissions_supplemental_test;
 mod integration_test;
 
 #[cfg(test)]
-#[path = "bundled_supplemental_test.rs"]
-mod bundled_supplemental_test;
-
-#[cfg(test)]
 #[path = "watcher_integration_test.rs"]
 mod watcher_integration_test;

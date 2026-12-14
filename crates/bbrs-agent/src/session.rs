@@ -498,14 +498,6 @@ fn session_lock(path: PathBuf) -> Arc<Mutex<()>> {
     lock
 }
 
-#[cfg(test)]
-fn session_lock_registry_contains(path: &Path) -> bool {
-    session_locks()
-        .lock()
-        .expect("session lock registry poisoned")
-        .contains_key(path)
-}
-
 fn encode_session_id(session_id: &str) -> String {
     let mut encoded = String::with_capacity(session_id.len());
     for byte in session_id.bytes() {

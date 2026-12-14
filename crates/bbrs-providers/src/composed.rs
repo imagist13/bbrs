@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-#[cfg(test)]
-use serde_json::Value;
 use tokio::sync::mpsc;
 
 use bbrs_config::compat::ProviderCompat;
@@ -20,12 +18,6 @@ pub(crate) struct ComposedProvider {
 impl ComposedProvider {
     pub(crate) fn new(transport: ProviderTransport, compat: ProviderCompat) -> Self {
         Self { transport, compat }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
-        let (body, _) = self.transport.project_body(request, &self.compat)?;
-        Ok(body)
     }
 }
 

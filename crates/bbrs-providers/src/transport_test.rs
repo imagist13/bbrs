@@ -1,5 +1,24 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WireProtocol {
+    OpenAiChat,
+    OpenAiResponses,
+    AnthropicMessages,
+}
+
+impl ProviderTransport {
+    fn wire_protocol(&self, compat: &ProviderCompat) -> WireProtocol {
+        match self {
+            Self::OpenAi(_) => match compat.openai_api_mode() {
+                OpenAiApiMode::ChatCompletions => WireProtocol::OpenAiChat,
+                OpenAiApiMode::Responses => WireProtocol::OpenAiResponses,
+            },
+            Self::Anthropic(_) | Self::Vertex(_) | Self::Bedrock(_) => WireProtocol::AnthropicMessages,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,8 @@
 #[cfg(test)]
 #[allow(clippy::module_inception)]
 mod bundled_supplemental_tests {
-    use crate::bundled::{BundledSkillDefinition, clear_bundled_skills, get_bundled_skills, register_bundled_skill};
+    use super::super::registry::clear_bundled_skills;
+    use crate::bundled::{BundledSkillDefinition, get_bundled_skills, register_bundled_skill};
     use crate::loader::load_all_skills;
     use crate::types::SkillSource;
     use serial_test::serial;

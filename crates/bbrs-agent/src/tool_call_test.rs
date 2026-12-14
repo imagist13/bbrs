@@ -1,5 +1,17 @@
 use super::*;
 
+impl ToolCallFailureTracker {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl ToolCallAllErrorRoundTracker {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

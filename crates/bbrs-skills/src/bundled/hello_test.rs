@@ -6,8 +6,9 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::registry::clear_bundled_skills;
     use super::register_hello_skill;
-    use crate::bundled::{clear_bundled_skills, get_bundled_skills};
+    use crate::bundled::get_bundled_skills;
     use serial_test::serial;
 
     // TC-10.18: hello skill fields are correct

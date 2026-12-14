@@ -1,5 +1,12 @@
 use super::*;
 
+fn session_lock_registry_contains(path: &Path) -> bool {
+    session_locks()
+        .lock()
+        .expect("session lock registry poisoned")
+        .contains_key(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

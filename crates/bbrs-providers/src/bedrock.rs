@@ -37,11 +37,6 @@ impl BedrockProvider {
 
         Self { inner }
     }
-
-    #[cfg(test)]
-    fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
-        self.inner.build_request_body(request)
-    }
 }
 
 #[async_trait]

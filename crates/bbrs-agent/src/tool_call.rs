@@ -281,11 +281,6 @@ impl ToolCallFailureTracker {
 
         self.count
     }
-
-    #[cfg(test)]
-    pub(crate) fn count(&self) -> usize {
-        self.count
-    }
 }
 
 #[derive(Debug)]
@@ -314,11 +309,6 @@ impl ToolCallAllErrorRoundTracker {
 
     pub(crate) fn limit(&self) -> usize {
         self.limit
-    }
-
-    #[cfg(test)]
-    pub(crate) fn count(&self) -> usize {
-        self.count
     }
 }
 

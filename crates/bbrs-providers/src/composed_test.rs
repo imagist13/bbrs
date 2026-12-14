@@ -1,3 +1,13 @@
+use super::*;
+use serde_json::Value;
+
+impl ComposedProvider {
+    pub(crate) fn build_request_body(&self, request: &LlmRequest) -> Result<Value, ProviderError> {
+        let (body, _) = self.transport.project_body(request, &self.compat)?;
+        Ok(body)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
