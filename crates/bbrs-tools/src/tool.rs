@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use serde_json::Value;
 
 use bbrs_config::hooks::HooksConfig;
 use bbrs_protocol::events::ToolCategory;
 use bbrs_types::message::ContentBlock;
+use bbrs_types::presentation::ToolPresentation;
 use bbrs_types::skill_types::ContextModifier;
 use bbrs_types::tool::{JsonSchema, ToolResult};
 
@@ -16,13 +19,24 @@ use bbrs_types::tool::{JsonSchema, ToolResult};
 pub struct ToolExecutionOutput {
     pub result: ToolResult,
     pub follow_up_blocks: Vec<ContentBlock>,
+    /// Structured, renderable facts that stay out of the model conversation.
+    pub presentations: Vec<ToolPresentation>,
 }
+
+/// Host-only progress text emitted while a tool is still running.
+///
+/// Updates are rendered by the host and are never added to model context.
+pub type ToolUpdateCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Routes a tool-scoped progress callback to the host with its call identity.
+pub type ToolUpdateEmitter = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 impl From<ToolResult> for ToolExecutionOutput {
     fn from(result: ToolResult) -> Self {
         Self {
             result,
             follow_up_blocks: Vec::new(),
+            presentations: Vec::new(),
         }
     }
 }
@@ -64,6 +78,14 @@ pub trait Tool: Send + Sync {
     /// the textual tool-result channel.
     async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
         self.execute(input).await.into()
+    }
+
+    /// Execute the tool while optionally streaming host-only progress updates.
+    ///
+    /// Implementations that do not emit updates inherit their normal
+    /// follow-up and presentation output unchanged.
+    async fn execute_with_update(&self, input: Value, _on_update: Option<ToolUpdateCallback>) -> ToolExecutionOutput {
+        self.execute_with_follow_up(input).await
     }
 
     /// Whether advertising and executing this tool requires image-input

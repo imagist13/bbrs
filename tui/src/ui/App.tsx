@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, useApp, useInput } from "ink";
 import { useEffectEvent } from "use-effect-event";
 
@@ -18,9 +18,17 @@ import {
 import type { LLMMessage } from "../sessions/types";
 import { lastProviderConfig, saveProviderPreference } from "../providers/preferences";
 import { Layout } from "./components/Layout";
+import { parseCompactionNotice } from "./compaction";
+import {
+  collectFoldables,
+  FoldProvider,
+  latestToolGroupId,
+  type FoldContextValue,
+} from "./folds";
 import { useAppState } from "./hooks/useAppState";
 import { ProviderSetup, type ProviderLaunchConfig } from "./onboarding/ProviderSetup";
 import { getCurrentTheme } from "./theme";
+import { isMouseSequence } from "./mouse";
 
 export interface AppProps {
   cwd: string;
@@ -41,15 +49,29 @@ export function App({
 }: AppProps) {
   const { exit } = useApp();
   const { state, actions } = useAppState(approvalMode);
+  // Latest-state refs keep the approve/reject callbacks stable so memoized
+  // feed items are not invalidated on every streaming frame.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
   const clientRef = useRef<BbrsSession | null>(null);
   const streamingText = useRef(new Map<string, string>());
+  const pendingStreamIds = useRef(new Set<string>());
+  const flushTimerRef = useRef<NodeJS.Timeout | null>(null);
   const terminalTools = useRef(new Set<string>());
   const stderrLines = useRef<string[]>([]);
   const messageSequence = useRef(0);
+  const compactionSequence = useRef(0);
   const [launchArgs, setLaunchArgs] = useState<string[] | undefined>(
     mock || initialProfile ? bbrsArgs : undefined,
   );
   const [resolvingPreferences, setResolvingPreferences] = useState(!mock && !initialProfile);
+  const [foldGlobalExpanded, setFoldGlobalExpanded] = useState(false);
+  const [foldOverrides, setFoldOverrides] = useState<Record<string, boolean>>({});
+  const [foldNavigating, setFoldNavigating] = useState(false);
+  const [foldIndex, setFoldIndex] = useState(0);
+  const [turnActive, setTurnActive] = useState(false);
   const [runtimeInfo, setRuntimeInfo] = useState<BbrsViewInfo>({
     connection: "starting",
     runtimeLabel: mock ? "mock" : "local",
@@ -59,10 +81,108 @@ export function App({
 
   const isAgentExecuting =
     state.isLLMGenerating || state.toolCalls.some((call) => isTransientToolState(call.status));
+  const hasPermissionRequest = state.toolCalls.some(
+    (call) => call.status === "permission_required",
+  );
+
+  // While a turn is running, keep its newest tool group expanded so each
+  // completed tool is visible. Once the turn ends the group folds to a summary.
+  const latestGroupId = useMemo(
+    () =>
+      turnActive
+        ? latestToolGroupId(state.messages, state.toolCalls)
+        : undefined,
+    [turnActive, state.messages, state.toolCalls],
+  );
+
+  const isFoldExpanded = useCallback(
+    (id: string): boolean => {
+      const override = foldOverrides[id];
+      if (override !== undefined) {
+        return override;
+      }
+      if (foldGlobalExpanded) {
+        return true;
+      }
+      return id === latestGroupId;
+    },
+    [foldOverrides, foldGlobalExpanded, latestGroupId],
+  );
+
+  const toggleFold = useCallback(
+    (id: string): void => {
+      setFoldOverrides((current) => {
+        const expanded = current[id] ?? (foldGlobalExpanded || id === latestGroupId);
+        return { ...current, [id]: !expanded };
+      });
+    },
+    [foldGlobalExpanded, latestGroupId],
+  );
+
+  const foldables = useMemo(
+    () =>
+      collectFoldables(state.messages, state.toolCalls, isFoldExpanded),
+    [state.messages, state.toolCalls, isFoldExpanded],
+  );
+  const effectiveFoldIndex =
+    foldables.length === 0 ? 0 : Math.min(foldIndex, foldables.length - 1);
+  const focusedFoldId = foldNavigating ? foldables[effectiveFoldIndex]?.id : undefined;
+
+  const foldContextValue = useMemo<FoldContextValue>(
+    () => ({
+      focusedId: focusedFoldId,
+      navigating: foldNavigating,
+      isExpanded: isFoldExpanded,
+      toggle: toggleFold,
+    }),
+    [focusedFoldId, foldNavigating, isFoldExpanded, toggleFold],
+  );
+
+  /**
+   * Stream deltas arrive far faster than a terminal can usefully redraw.
+   * Accumulate them in a ref and flush at most once per animation-ish frame
+   * (~30 fps) so React/Ink do not re-render for every token.
+   */
+  const flushStreamingText = useEffectEvent(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (pendingStreamIds.current.size === 0) {
+      return;
+    }
+    const ids = [...pendingStreamIds.current];
+    pendingStreamIds.current.clear();
+    for (const msgId of ids) {
+      const text = streamingText.current.get(msgId);
+      if (text === undefined) {
+        continue;
+      }
+      actions.updateLLMMessage({
+        kind: "api",
+        status: "streaming",
+        message: { role: "assistant", content: text },
+      });
+    }
+  });
+
+  function scheduleStreamingFlush(): void {
+    if (flushTimerRef.current) {
+      return;
+    }
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null;
+      flushStreamingText();
+    }, 33);
+  }
 
   const handleEvent = useEffectEvent((event: BbrsEvent) => {
     switch (event.type) {
       case "ready":
+        setTurnActive(false);
+        setFoldOverrides({});
+        setFoldGlobalExpanded(false);
+        setFoldNavigating(false);
         setRuntimeInfo((info) => ({
           ...info,
           connection: "ready",
@@ -80,17 +200,18 @@ export function App({
         break;
       case "stream_start":
         streamingText.current.set(event.msg_id, "");
-        actions.setLLMGenerating(true);
+        if (!state.isLLMGenerating) {
+          actions.setLLMGenerating(true);
+        }
         break;
       case "text_delta": {
-        actions.setLLMGenerating(true);
+        if (!state.isLLMGenerating) {
+          actions.setLLMGenerating(true);
+        }
         const next = (streamingText.current.get(event.msg_id) ?? "") + event.text;
         streamingText.current.set(event.msg_id, next);
-        actions.updateLLMMessage({
-          kind: "api",
-          status: "streaming",
-          message: { role: "assistant", content: next },
-        });
+        pendingStreamIds.current.add(event.msg_id);
+        scheduleStreamingFlush();
         break;
       }
       case "thinking":
@@ -119,6 +240,18 @@ export function App({
         ensureRunningTool(event.call_id, event.tool_name);
         updateToolToExecuting(event.call_id);
         break;
+      case "tool_output_delta": {
+        ensureRunningTool(event.call_id, event.tool_name);
+        const current = currentTool(event.call_id);
+        if (current?.status === "executing") {
+          const partialOutput = `${current.partialOutput ?? ""}${event.text}`;
+          actions.updateToolCall({
+            ...current,
+            partialOutput: partialOutput.slice(-4000),
+          });
+        }
+        break;
+      }
       case "tool_result": {
         if (terminalTools.current.has(event.call_id)) break;
         ensureRunningTool(event.call_id, event.tool_name);
@@ -128,7 +261,11 @@ export function App({
             ? {
                 ...terminalBase(current, event.call_id, event.tool_name),
                 status: "success",
-                result: { output: event.output, outputType: event.output_type },
+                result: {
+                  output: event.output,
+                  outputType: event.output_type,
+                  presentation: event.presentation,
+                },
               }
             : {
                 ...terminalBase(current, event.call_id, event.tool_name),
@@ -144,36 +281,70 @@ export function App({
           ensureRunningTool(event.call_id, "Tool");
           const current = currentTool(event.call_id);
           terminalTools.current.add(event.call_id);
-          actions.completeToolCall({
-            ...terminalBase(current, event.call_id, "Tool"),
-            status: "permission_denied",
-            rejectionReason: "user_rejected",
-          });
+          if (event.reason === "user_interrupted") {
+            actions.completeToolCall({
+              ...terminalBase(current, event.call_id, "Tool"),
+              status: "abort",
+              endedAt: new Date().toISOString(),
+              result: {
+                isError: true,
+                isAborted: true,
+                message: "Interrupted by user",
+              },
+            });
+          } else {
+            actions.completeToolCall({
+              ...terminalBase(current, event.call_id, "Tool"),
+              status: "permission_denied",
+              rejectionReason: "user_rejected",
+            });
+          }
         }
         break;
       case "stream_end": {
         finalizeAssistant(event.msg_id);
         actions.setLLMGenerating(false);
+        setTurnActive(false);
         if (event.usage) {
           actions.updateTokenUsage({
-            prompt_tokens: event.usage.input_tokens,
-            completion_tokens: event.usage.output_tokens,
-            total_tokens: event.usage.input_tokens + event.usage.output_tokens,
+            inputTokens: event.usage.input_tokens,
+            outputTokens: event.usage.output_tokens,
+            cacheReadTokens: event.usage.cache_read_tokens ?? 0,
+            cacheWriteTokens: event.usage.cache_write_tokens ?? 0,
           });
         }
         break;
       }
-      case "error":
+      case "error": {
+        const notice = parseCompactionNotice(
+          event.error.message,
+          `compaction-${++compactionSequence.current}`,
+        );
+        if (notice) {
+          actions.addCompactionNotice(notice);
+          break;
+        }
         actions.setLLMGenerating(false);
         actions.setError(event.error.message);
+        setTurnActive(false);
         break;
+      }
       case "config_changed":
         setRuntimeInfo((info) => ({
           ...info,
           mode: event.capabilities.current_mode,
         }));
         break;
-      case "info":
+      case "info": {
+        const notice = parseCompactionNotice(
+          event.message,
+          `compaction-${++compactionSequence.current}`,
+        );
+        if (notice) {
+          actions.addCompactionNotice(notice);
+        }
+        break;
+      }
       case "mcp_ready":
       case "pong":
         break;
@@ -212,6 +383,12 @@ export function App({
     });
     return () => {
       clientRef.current = null;
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingStreamIds.current.clear();
+      streamingText.current.clear();
       void client.close();
     };
   }, [launchArgs, bbrsBinary, cwd, mock]);
@@ -249,18 +426,89 @@ export function App({
     };
   }, [bbrsArgs, bbrsBinary, cwd, initialProfile, mock]);
 
+  // Leave fold navigation if the feed has nothing left to fold or a permission
+  // prompt needs the keyboard.
+  useEffect(() => {
+    if (foldNavigating && (foldables.length === 0 || hasPermissionRequest)) {
+      setFoldNavigating(false);
+    }
+  }, [foldNavigating, foldables.length, hasPermissionRequest]);
+
   useInput(
-    (_, key) => {
+    (input, key) => {
+      if (isMouseSequence(input)) {
+        return;
+      }
       if (key.escape && isAgentExecuting) {
         actions.setLLMGenerating(false);
+        setTurnActive(false);
         clientRef.current?.send({ type: "stop" });
       }
     },
     {
       isActive:
         launchArgs !== undefined &&
-        !state.toolCalls.some((call) => call.status === "permission_required"),
+        !hasPermissionRequest &&
+        !foldNavigating,
     },
+  );
+
+  useInput(
+    (input, key) => {
+      if (isMouseSequence(input)) {
+        return;
+      }
+      if (key.ctrl && input.toLowerCase() === "o") {
+        setFoldOverrides({});
+        setFoldGlobalExpanded((expanded) => !expanded);
+        return;
+      }
+      if (key.ctrl && input.toLowerCase() === "f") {
+        if (foldables.length === 0) {
+          return;
+        }
+        setFoldIndex(foldables.length - 1);
+        setFoldNavigating(true);
+      }
+    },
+    { isActive: launchArgs !== undefined && !hasPermissionRequest && !foldNavigating },
+  );
+
+  useInput(
+    (input, key) => {
+      if (isMouseSequence(input)) {
+        return;
+      }
+      if (foldables.length === 0) {
+        setFoldNavigating(false);
+        return;
+      }
+      if (key.escape || (key.ctrl && input.toLowerCase() === "f")) {
+        setFoldNavigating(false);
+        return;
+      }
+      if (key.upArrow) {
+        setFoldIndex((index) => {
+          const current = Math.min(index, foldables.length - 1);
+          return (current - 1 + foldables.length) % foldables.length;
+        });
+        return;
+      }
+      if (key.downArrow) {
+        setFoldIndex((index) => {
+          const current = Math.min(index, foldables.length - 1);
+          return (current + 1) % foldables.length;
+        });
+        return;
+      }
+      if (key.return || input === " ") {
+        const focused = foldables[Math.min(foldIndex, foldables.length - 1)];
+        if (focused) {
+          toggleFold(focused.id);
+        }
+      }
+    },
+    { isActive: foldNavigating && launchArgs !== undefined },
   );
 
   const handleProviderReady = (config: ProviderLaunchConfig): void => {
@@ -276,6 +524,7 @@ export function App({
     messageSequence.current += 1;
     actions.startRequest(value);
     actions.setLLMGenerating(true);
+    setTurnActive(true);
     try {
       clientRef.current?.send({
         type: "message",
@@ -284,36 +533,62 @@ export function App({
       });
     } catch (error) {
       actions.setLLMGenerating(false);
+      setTurnActive(false);
       actions.setError(error instanceof Error ? error.message : String(error));
     }
   };
 
-  const handleApprove = (requestId: string, option: PermissionOption): void => {
-    const call = state.toolCalls.find((item) => item.requestId === requestId);
-    clientRef.current?.send({
-      type: "tool_approve",
-      call_id: requestId,
-      scope: option.kind === "once" ? "once" : "always",
-    });
-    if (call?.status === "permission_required") {
-      const { uiHint: _, ...base } = call;
-      actions.updateToolCall({ ...base, status: "executing" });
-    }
-  };
+  const handleApprove = useCallback(
+    (requestId: string, option: PermissionOption): void => {
+      const call = stateRef.current.toolCalls.find(
+        (item) => item.requestId === requestId,
+      );
+      try {
+        clientRef.current?.send({
+          type: "tool_approve",
+          call_id: requestId,
+          scope: option.kind === "once" ? "once" : "always",
+        });
+      } catch (error) {
+        actionsRef.current.setError(
+          error instanceof Error ? error.message : String(error),
+        );
+        return;
+      }
+      if (call?.status === "permission_required") {
+        const { uiHint: _, ...base } = call;
+        actionsRef.current.updateToolCall({ ...base, status: "executing" });
+      }
+    },
+    [],
+  );
 
-  const handleReject = (requestId: string): void => {
-    clientRef.current?.send({ type: "tool_deny", call_id: requestId, reason: "user_rejected" });
+  const handleReject = useCallback((requestId: string): void => {
+    try {
+      clientRef.current?.send({
+        type: "tool_deny",
+        call_id: requestId,
+        reason: "user_rejected",
+      });
+    } catch (error) {
+      actionsRef.current.setError(
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
     terminalTools.current.add(requestId);
-    const call = state.toolCalls.find((item) => item.requestId === requestId);
+    const call = stateRef.current.toolCalls.find(
+      (item) => item.requestId === requestId,
+    );
     if (call?.status === "permission_required") {
       const { uiHint: _, ...base } = call;
-      actions.completeToolCall({
+      actionsRef.current.completeToolCall({
         ...base,
         status: "permission_denied",
         rejectionReason: "user_rejected",
       });
     }
-  };
+  }, []);
 
   const handleCycleApprovalMode = (): void => {
     const next =
@@ -399,6 +674,11 @@ export function App({
     if (text === undefined) {
       return;
     }
+    pendingStreamIds.current.delete(msgId);
+    if (pendingStreamIds.current.size === 0 && flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
     if (text.length > 0) {
       const completed: LLMMessage = {
         kind: "api",
@@ -426,19 +706,30 @@ export function App({
   }
 
   return (
-    <Layout
-      cwd={cwd}
-      runtimeInfo={runtimeInfo}
-      state={state}
-      actions={actions}
-      onSubmit={handleSubmit}
-      onExit={handleExit}
-      onApprove={handleApprove}
-      onReject={handleReject}
-      onCycleApprovalMode={handleCycleApprovalMode}
-      isAgentExecuting={isAgentExecuting}
-      onExecuteCommand={handleExecuteCommand}
-    />
+    <FoldProvider value={foldContextValue}>
+      <Layout
+        cwd={cwd}
+        runtimeInfo={runtimeInfo}
+        state={state}
+        actions={actions}
+        onSubmit={handleSubmit}
+        onExit={handleExit}
+        onApprove={handleApprove}
+        onReject={handleReject}
+        onCycleApprovalMode={handleCycleApprovalMode}
+        isAgentExecuting={isAgentExecuting}
+        foldNavigation={
+          foldNavigating
+            ? {
+                position: effectiveFoldIndex + 1,
+                total: foldables.length,
+                label: foldables[effectiveFoldIndex]?.label ?? "",
+              }
+            : undefined
+        }
+        onExecuteCommand={handleExecuteCommand}
+      />
+    </FoldProvider>
   );
 }
 

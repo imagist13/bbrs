@@ -4,6 +4,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -120,6 +121,12 @@ try {
     "LICENSE",
     "README.txt",
   ]);
+  removeSupersededArchives(
+    outputDirectory,
+    platform,
+    archiveExtension,
+    archiveName,
+  );
   process.stdout.write(`${archivePath}\n`);
 } finally {
   rmSync(stagingDirectory, { recursive: true, force: true });
@@ -148,6 +155,27 @@ function readWorkspaceVersion(): string {
   }
 
   return coreVersion;
+}
+
+function removeSupersededArchives(
+  outputDirectory: string,
+  platform: string,
+  extension: string,
+  currentArchive: string,
+): void {
+  const suffix = `-${platform}.${extension}`;
+  const prefix = "buckyball-v";
+
+  for (const entry of readdirSync(outputDirectory, { withFileTypes: true })) {
+    if (
+      entry.isFile() &&
+      entry.name !== currentArchive &&
+      entry.name.startsWith(prefix) &&
+      entry.name.endsWith(suffix)
+    ) {
+      rmSync(path.join(outputDirectory, entry.name), { force: true });
+    }
+  }
 }
 
 function parseOptions(args: string[]): {

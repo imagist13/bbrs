@@ -12,4 +12,9 @@ pub(crate) struct StreamOutcome {
     pub(crate) tool_calls: Vec<ContentBlock>,
     pub(crate) stop_reason: StopReason,
     pub(crate) usage: TokenUsage,
+    /// True when text and tool-call events were held back for a completion
+    /// gate and must be emitted after the engine accepts or routes the turn.
+    pub(crate) output_deferred: bool,
+    /// Original text chunks held while output is deferred.
+    pub(crate) deferred_text: Vec<String>,
 }

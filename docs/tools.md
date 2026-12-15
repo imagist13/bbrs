@@ -8,6 +8,8 @@ The agent includes a core local tool suite and agent-level helpers. The LLM auto
 | **Write** | Write files (auto-creates directories) | No |
 | **Edit** | Precise string replacement | No |
 | **ExecCommand** | Execute shell commands | No |
+| **ExecOutput** | Read incremental output from a managed command | Yes |
+| **ExecStop** | Stop a managed command and its children | Yes |
 | **Grep** | Regex search file contents (via ripgrep) | Yes |
 | **Glob** | Find files by pattern matching | Yes |
 | **ViewImage** | Load a local JPEG, PNG, GIF, or WebP image for model inspection | Yes |
@@ -43,8 +45,31 @@ Find and replace exact strings in a file.
 
 Execute a shell command and return the result.
 
-- Default timeout: 120 seconds, max 600 seconds
-- Returns exit code, stdout, and stderr
+- Runs in the foreground until the process exits. stdout and stderr stream to
+  the user while it runs but are returned to the model only as the final tool
+  result.
+- Interrupting the tool call terminates the command and its child processes.
+- An optional hard `max_runtime_ms` (max 600 seconds) terminates the process
+  when its lifetime limit is reached. Omit it for normal commands.
+- `background: true` is only for processes the user explicitly wants to keep
+  running. It returns a `job_id` immediately for use with `ExecOutput` and
+  `ExecStop`.
+
+## ExecOutput
+
+Read new output from an explicitly backgrounded managed command.
+
+- Pass the `job_id` and the previous `NEXT CURSOR`
+- `wait_ms` waits for new output or completion without terminating the process
+- Final status, exit code, and retained output remain available after completion
+- Output omitted because of retention limits is reported explicitly
+
+## ExecStop
+
+Stop a running managed command and its child processes.
+
+- Terminates the process tree using the platform process-group or job object
+- Stopping an already completed job has no effect
 
 ## Grep
 

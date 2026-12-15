@@ -9,5 +9,6 @@ pub mod auto;
 pub mod emergency;
 pub mod estimate;
 pub mod micro;
+pub(crate) mod pressure;
 pub mod prompt;
 pub mod state;

@@ -57,6 +57,12 @@ impl OutputFormatter {
         }
     }
 
+    /// Print incremental host-only tool output while the tool is still running.
+    pub fn tool_update(&self, text: &str) {
+        eprint!("{text}");
+        let _ = io::stderr().flush();
+    }
+
     /// Print thinking content
     pub fn thinking(&self, text: &str) {
         if self.color_enabled {

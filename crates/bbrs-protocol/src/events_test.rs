@@ -3,6 +3,7 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bbrs_types::presentation::{DiffHunk, DiffLine, DiffLineKind, FileChange, FileChangeKind, ToolPresentation};
     use serde_json::json;
 
     #[test]
@@ -85,11 +86,72 @@ mod tests {
             output: "file content".to_string(),
             output_type: OutputType::Text,
             metadata: None,
+            presentation: None,
         };
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "tool_result");
         assert_eq!(json["status"], "success");
         assert!(json.get("metadata").is_none());
+    }
+
+    #[test]
+    fn test_tool_output_delta_is_host_progress_event() {
+        let event = ProtocolEvent::ToolOutputDelta {
+            msg_id: "m1".to_string(),
+            call_id: "c1".to_string(),
+            tool_name: "ExecCommand".to_string(),
+            text: "compiling\n".to_string(),
+        };
+
+        let json = serde_json::to_value(&event).unwrap();
+
+        assert_eq!(json["type"], "tool_output_delta");
+        assert_eq!(json["call_id"], "c1");
+        assert_eq!(json["text"], "compiling\n");
+    }
+
+    #[test]
+    fn tool_result_diff_is_structured_and_additive() {
+        let event = ProtocolEvent::ToolResult {
+            msg_id: "m1".to_string(),
+            call_id: "c1".to_string(),
+            tool_name: "Edit".to_string(),
+            status: ToolStatus::Success,
+            output: "Edited file".to_string(),
+            output_type: OutputType::Diff,
+            metadata: None,
+            presentation: Some(ToolPresentation {
+                changes: vec![FileChange {
+                    path: "file.rs".to_string(),
+                    kind: FileChangeKind::Modified,
+                    additions: 1,
+                    deletions: 1,
+                    hunks: vec![DiffHunk {
+                        old_start: 1,
+                        old_lines: 1,
+                        new_start: 1,
+                        new_lines: 1,
+                        lines: vec![DiffLine {
+                            kind: DiffLineKind::Addition,
+                            old_line: None,
+                            new_line: Some(1),
+                            content: "new".to_string(),
+                            content_truncated: false,
+                        }],
+                    }],
+                    truncated: false,
+                }],
+            }),
+        };
+
+        let json = serde_json::to_value(event).unwrap();
+        assert_eq!(json["output_type"], "diff");
+        assert_eq!(json["output"], "Edited file");
+        assert_eq!(json["presentation"]["changes"][0]["path"], "file.rs");
+        assert_eq!(
+            json["presentation"]["changes"][0]["hunks"][0]["lines"][0]["kind"],
+            "addition"
+        );
     }
 
     #[test]

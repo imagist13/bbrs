@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Box, Text } from "ink";
 
 import type { PermissionOption } from "../../permissions/types";
@@ -12,42 +12,22 @@ export interface ToolMessageProps {
   cwd: string;
   onApprove?: (requestId: string, option: PermissionOption) => void;
   onReject?: (requestId: string) => void;
+  /** Explicit override; when omitted, FoldContext decides. */
+  expanded?: boolean;
 }
 
-export function ToolMessage({
+export const ToolMessage = memo(function ToolMessage({
   toolCall,
   cwd,
   onApprove,
   onReject,
+  expanded = true,
 }: ToolMessageProps) {
   const renderView =
     (toolCall.status === "success" || toolCall.status === "abort") &&
     toolCall.result
       ? getToolResultView(toolCall.toolName, cwd)
       : undefined;
-
-  /**
-   * Loading animation for executing status
-   * Toggles between the icon and a blank space to create a blinking effect
-   */
-  const [loadingIconIndex, setLoadingIconIndex] = useState(0);
-  const loadingIcons = useMemo(() => ["●", " "], []);
-
-  // NOTE: When debugging with DebugToolMessage (static mock data),
-  // this useEffect can cause auto-scrolling to top which may interfere
-  // with viewing the debug ui. Consider commenting out this effect
-  // when using DebugToolMessage for debugging purposes.
-  useEffect(() => {
-    if (toolCall.status !== "executing") {
-      return;
-    }
-
-    const interval = setInterval(() => {
-      setLoadingIconIndex((prev) => (prev + 1) % loadingIcons.length);
-    }, 500);
-
-    return () => clearInterval(interval);
-  }, [toolCall.status, loadingIcons.length]);
 
   let color: string | undefined = undefined;
 
@@ -62,11 +42,7 @@ export function ToolMessage({
   return (
     <Box flexDirection="row" marginTop={1}>
       <Box marginRight={1}>
-        <Text color={color}>
-          {toolCall.status === "executing"
-            ? loadingIcons[loadingIconIndex]
-            : "●"}
-        </Text>
+        <ToolSpinner executing={toolCall.status === "executing"} color={color} />
       </Box>
       <Box flexDirection="column" flexGrow={1}>
         <ToolCallView
@@ -75,8 +51,36 @@ export function ToolMessage({
           renderView={renderView}
           onApprove={onApprove}
           onReject={onReject}
+          expanded={expanded}
         />
       </Box>
     </Box>
+  );
+});
+
+function ToolSpinner({
+  executing,
+  color,
+}: {
+  executing: boolean;
+  color?: string;
+}) {
+  const [frame, setFrame] = useState(0);
+
+  useEffect(() => {
+    if (!executing) {
+      setFrame(0);
+      return;
+    }
+    const interval = setInterval(() => {
+      setFrame((current) => (current + 1) % 2);
+    }, 450);
+    return () => clearInterval(interval);
+  }, [executing]);
+
+  return (
+    <Text color={color} dimColor={executing && frame === 1}>
+      ●
+    </Text>
   );
 }

@@ -1,5 +1,6 @@
 // Core agent infrastructure: engine, session, orchestration, output sinks.
 
+mod agent_memory;
 pub mod agents_md;
 pub mod bootstrap;
 pub mod cache_diagnostics;

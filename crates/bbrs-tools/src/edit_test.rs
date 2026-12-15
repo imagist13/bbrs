@@ -47,6 +47,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_returns_exact_before_and_after_lines() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("test.txt");
+        std::fs::write(&file_path, "first\nold value\nlast\n").unwrap();
+        let input = json!({
+            "file_path": file_path.to_str().unwrap(),
+            "old_string": "old value",
+            "new_string": "new value"
+        });
+
+        let output = EditTool::new(None).execute_with_follow_up(input).await;
+
+        assert!(!output.result.is_error);
+        let change = &output.presentations[0].changes[0];
+        assert_eq!(change.additions, 1);
+        assert_eq!(change.deletions, 1);
+        let contents: Vec<_> = change.hunks[0].lines.iter().map(|line| line.content.as_str()).collect();
+        assert!(contents.contains(&"old value"));
+        assert!(contents.contains(&"new value"));
+    }
+
+    #[tokio::test]
     async fn test_edit_old_string_not_found() {
         let dir = tempdir().unwrap();
         let file_path = dir.path().join("test.txt");

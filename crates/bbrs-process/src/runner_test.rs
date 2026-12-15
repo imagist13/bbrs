@@ -168,6 +168,31 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[tokio::test]
+    async fn runner_does_not_block_python_when_parent_stdin_stays_open() {
+        let mut probe = Command::new("python");
+        probe.args(["-c", "print('probe_ok')"]);
+        if probe.output().await.is_err() {
+            return;
+        }
+
+        let mut command = Command::new("python");
+        command
+            .args(["-c", "print('runner_python_ok')"])
+            .stdin(std::process::Stdio::piped());
+        let result = CommandRunner::new(command)
+            .timeout(Duration::from_secs(5))
+            .post_process_drain(Duration::from_millis(250))
+            .run()
+            .await
+            .expect("runner should complete");
+
+        assert!(!result.timed_out, "python timed out inside runner");
+        assert_eq!(result.exit_code, Some(0));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("runner_python_ok"));
+    }
+
+    #[cfg(windows)]
     fn shell_command(script: &str) -> Command {
         let mut command = Command::new("powershell");
         command.args(["-NoProfile", "-Command", script]);

@@ -40,6 +40,7 @@ impl CommandRunner {
 
     pub async fn run(mut self) -> Result<CommandResult> {
         self.command
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);

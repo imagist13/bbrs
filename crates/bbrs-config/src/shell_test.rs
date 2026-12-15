@@ -34,13 +34,10 @@ mod tests {
         assert_eq!(bash.derive_exec_args("echo ok", true), vec!["-lc", "echo ok"]);
 
         let powershell = ResolvedShell::new(ShellKind::PowerShell, PathBuf::from("pwsh"));
+        let wrapped = wrap_powershell_script("Write-Output ok");
         assert_eq!(
             powershell.derive_exec_args("Write-Output ok", false),
-            vec![
-                "-NoProfile",
-                "-Command",
-                "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nWrite-Output ok"
-            ]
+            vec!["-NoProfile", "-Command", wrapped.as_str()]
         );
 
         let cmd = ResolvedShell::new(ShellKind::Cmd, PathBuf::from("cmd.exe"));
@@ -71,5 +68,61 @@ mod tests {
             .expect("builder failed");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("test_value"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_powershell_native_stderr_pipeline_preserves_exit_zero() {
+        let shell = ResolvedShell::new(ShellKind::PowerShell, PathBuf::from("powershell.exe"));
+        let script = r#"cmd /c "echo native_stderr_probe 1>&2 & exit /b 0" 2>&1 | Select-Object -First 5"#;
+
+        let output = shell_command_builder(&shell, script, false)
+            .output()
+            .await
+            .expect("PowerShell command should start");
+
+        assert!(
+            output.status.success(),
+            "native stderr from a successful command must not fail the wrapper; status={:?}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(combined.contains("native_stderr_probe"), "output was: {combined}");
+
+        let native_failure = shell_command_builder(&shell, r#"cmd /c "exit /b 7""#, false)
+            .output()
+            .await
+            .expect("PowerShell command should start");
+        assert_eq!(native_failure.status.code(), Some(7));
+
+        let powershell_failure = shell_command_builder(&shell, "Write-Error 'powershell_failure_probe'", false)
+            .output()
+            .await
+            .expect("PowerShell command should start");
+        assert_eq!(powershell_failure.status.code(), Some(1));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shell_command_builder_defaults_captured_python_output_to_utf8() {
+        let shell = default_shell();
+        let command = match shell.kind {
+            ShellKind::PowerShell => "Write-Output $env:PYTHONIOENCODING",
+            ShellKind::Cmd => "echo %PYTHONIOENCODING%",
+            ShellKind::Bash | ShellKind::Zsh | ShellKind::Sh => "printf '%s' \"$PYTHONIOENCODING\"",
+        };
+
+        let output = shell_command_builder(&shell, command, false)
+            .output()
+            .await
+            .expect("shell failed");
+        let expected = std::env::var("PYTHONIOENCODING").unwrap_or_else(|_| "utf-8".to_string());
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
     }
 }

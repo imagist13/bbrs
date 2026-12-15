@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use bbrs_protocol::events::ToolCategory;
+use bbrs_types::presentation::{FileChangeKind, ToolPresentation};
 use bbrs_types::tool::{JsonSchema, ToolResult};
 
-use crate::Tool;
+use crate::diff::build_file_change;
 use crate::file_cache::{FileStateCache, update_cache_after_write};
+use crate::{Tool, ToolExecutionOutput};
 
 pub struct WriteTool {
     file_cache: Option<Arc<RwLock<FileStateCache>>>,
@@ -132,6 +134,36 @@ impl Tool for WriteTool {
         ToolResult {
             content: format!("{} {} ({} lines)", action, file_path, line_count),
             is_error: false,
+        }
+    }
+
+    async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
+        let path = input["file_path"].as_str().map(str::to_string);
+        let new_text = input["content"].as_str().map(str::to_string);
+        let previous = path.as_deref().map(|path| {
+            let path = Path::new(path);
+            if path.exists() {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .map(|text| (text, FileChangeKind::Modified))
+            } else {
+                Some((String::new(), FileChangeKind::Added))
+            }
+        });
+
+        let result = self.execute(input).await;
+        let presentation = match (result.is_error, path, new_text, previous.flatten()) {
+            (false, Some(path), Some(new_text), Some((old_text, kind))) => {
+                build_file_change(&path, &old_text, &new_text, kind)
+                    .map(|change| ToolPresentation { changes: vec![change] })
+            }
+            _ => None,
+        };
+
+        ToolExecutionOutput {
+            result,
+            follow_up_blocks: Vec::new(),
+            presentations: presentation.into_iter().collect(),
         }
     }
 

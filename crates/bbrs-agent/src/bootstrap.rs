@@ -9,6 +9,7 @@ use bbrs_config::shell::{ResolvedShell, resolve_shell_config};
 use bbrs_mcp::manager::McpManager;
 use bbrs_mcp::tool_proxy::register_mcp_tools;
 use bbrs_memory::paths::{ENTRYPOINT_NAME, auto_memory_dir};
+use bbrs_process::{ProcessManager, ProcessManagerConfig};
 use bbrs_providers::{LlmProvider, create_provider};
 use bbrs_skills::loader::load_all_skills;
 use bbrs_skills::permissions::SkillPermissionChecker;
@@ -18,6 +19,7 @@ use bbrs_tools::exec_command::ExecCommandTool;
 use bbrs_tools::file_cache::FileStateCache;
 use bbrs_tools::glob::GlobTool;
 use bbrs_tools::grep::GrepTool;
+use bbrs_tools::managed_process::{ExecOutputTool, ExecStopTool};
 use bbrs_tools::read::ReadTool;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_tools::tool_search::ToolSearchTool;
@@ -25,6 +27,7 @@ use bbrs_tools::view_image::ViewImageTool;
 use bbrs_tools::write::WriteTool;
 use tracing::info;
 
+use crate::agent_memory::CompleteTaskTool;
 use crate::context::{SystemPromptCache, build_system_prompt_with_shell_and_tool_policy};
 use crate::context_usage::PromptUsage;
 use crate::engine::AgentEngine;
@@ -206,15 +209,19 @@ impl AgentBootstrap {
 
     fn build_builtin_registry(&self, workspace_path: &Path) -> ToolRegistry {
         let file_cache = self.build_file_cache();
+        let process_manager = Arc::new(ProcessManager::new(ProcessManagerConfig::default()));
         let mut registry = ToolRegistry::new();
 
         registry.register(Box::new(ReadTool::new(file_cache.clone())));
         registry.register(Box::new(WriteTool::new(file_cache.clone())));
         registry.register(Box::new(EditTool::new(file_cache)));
-        registry.register(Box::new(ExecCommandTool::new_with_env(
+        registry.register(Box::new(ExecCommandTool::new_with_manager(
             workspace_path.to_path_buf(),
             self.runtime_env.clone(),
+            Arc::clone(&process_manager),
         )));
+        registry.register(Box::new(ExecOutputTool::new(Arc::clone(&process_manager))));
+        registry.register(Box::new(ExecStopTool::new(process_manager)));
         registry.register(Box::new(GrepTool::new(workspace_path.to_path_buf())));
         registry.register(Box::new(GlobTool::new(workspace_path.to_path_buf())));
         registry.register(Box::new(ViewImageTool::new()));
@@ -335,6 +342,7 @@ impl AgentBootstrap {
             self.workspace.to_path_buf(),
             skill_checker,
         )));
+        registry.register(Box::new(CompleteTaskTool));
 
         let spawner = AgentSpawner::new_with_env(
             Arc::clone(provider),

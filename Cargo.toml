@@ -66,6 +66,9 @@ anyhow    = "1"
 # File globbing
 glob = "0.3"
 
+# Structured text diffs for tool presentations
+similar = "2"
+
 # Executable lookup for cross-platform shell detection
 which = "8"
 
@@ -74,6 +77,7 @@ lru = "0.18"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
 
 # TOML config parsing
 toml = "1.0"

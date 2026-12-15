@@ -274,6 +274,11 @@ Running bbrs in `packages/server/` produces a system prompt containing both file
 
 Persistent, file-based memory that allows the agent to retain project-specific knowledge across sessions. Memory is automatically loaded into the system prompt at conversation start.
 
+Long-term memory continues to use the Markdown files described below.
+Immutable frames are used inside the agent runtime for working and session
+state such as artifacts, evidence, completion outcomes, and context summaries;
+they are not exposed as a cross-session `Memory` tool.
+
 ### Memory Types
 
 | Type | Purpose |
@@ -369,11 +374,19 @@ A three-tier automatic compaction strategy that prevents context window overflow
 
 ### How It Works
 
-- **Microcompact** runs automatically: replaces old Read/ExecCommand/Grep/Glob/Write/Edit results with `[Tool result cleared]`, keeping the 5 most recent results intact. Triggered by count (>10 compactable results) or time (>1 hour since last assistant message).
+- **Autocompact** runs first when input tokens reach the yellow pressure threshold. It receives the original tool results, so the summary can preserve facts that would otherwise be lost. A circuit breaker stops retrying after 3 consecutive failures.
 
-- **Autocompact** triggers when input tokens reach a threshold. By default this is `context_window - output_reserve - autocompact_buffer` (200,000 - 20,000 - 13,000 = 167,000 tokens). Alternatively, set `autocompact_threshold_pct` to trigger at a percentage of the context window (e.g. `50` = 50% of 200k = 100k tokens). The agent calls the LLM to produce a conversation summary, then replaces history with a compact boundary marker. A circuit breaker stops retrying after 3 consecutive failures.
+  The available input budget subtracts the output reservation and a safety margin of at least `max(8K, 5% of context_window, autocompact_buffer)`. For a 200K model with the defaults, the available budget is 167K tokens. Yellow pressure starts at 70% of that budget (116.9K), orange at 85% (142K), and red at 93% (155.3K).
 
-- **Emergency** is the last safety net at `context_window - emergency_buffer` (default: 197,000 tokens). Always active regardless of config. Blocks API calls and prompts the user to compact or start a new conversation.
+- **Microcompact** is the no-LLM fallback when autocompact is not due or could not run. It replaces old Read/ExecCommand/Grep/Glob/Write/Edit results with `[Tool result cleared]`, keeping the 5 most recent results intact. It is not run after a successful autocompact. Triggered by count (>10 compactable results) or time (>1 hour since last assistant message).
+
+- At orange pressure, bbrs forces microcompact as a deterministic fallback when an LLM summary failed or its circuit breaker is open. If capacity is still orange, the request is blocked instead of being sent beyond the pressure budget.
+
+- **Emergency** remains the final safety net at `context_window - emergency_buffer` (default: 197,000 tokens). It is always active regardless of config.
+
+### Execution Checkpoints
+
+After direct edits or repeated successful inspections, bbrs attaches a transient checkpoint to the next provider request. It is generated from tool records rather than model narration and is not persisted into the conversation. The checkpoint lists edited files and repeated calls since the last edit, and reminds the model that a source change or static check does not prove runtime behavior or persistence. Because it is rebuilt for every request, compaction cannot erase it.
 
 ### Configuration
 

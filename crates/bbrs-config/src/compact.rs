@@ -15,8 +15,9 @@ pub struct CompactConfig {
     #[serde(default = "default_output_reserve")]
     pub output_reserve: usize,
 
-    /// Buffer below the effective window that triggers autocompact.
-    /// `threshold = context_window - output_reserve - autocompact_buffer`
+    /// Minimum safety margin reserved from input capacity. The effective
+    /// margin also covers 5% of the window and an 8K-token estimation floor
+    /// for large-context models.
     #[serde(default = "default_autocompact_buffer")]
     pub autocompact_buffer: usize,
 

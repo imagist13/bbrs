@@ -96,10 +96,7 @@ pub(crate) async fn run(
 
         if let ProtocolCommand::Message { msg_id, content, files } = cmd {
             let content = content_with_attachment_paths(&content, &files);
-            let stopped = message::handle(&msg_id, &content, &mut engine, &mut cmd_rx, &ctx).await;
-            if stopped {
-                break;
-            }
+            message::handle(&msg_id, &content, &mut engine, &mut cmd_rx, &ctx).await;
             continue;
         }
 

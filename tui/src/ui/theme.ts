@@ -9,6 +9,7 @@ export const lightTheme = {
   diff: {
     added: "#7bed9f",
     removed: "#ffa8a8",
+    wordHighlight: "#fff3bf",
   },
 };
 
@@ -23,6 +24,7 @@ const darkTheme = {
   diff: {
     added: "#a0e9aa",
     removed: "#ffb8b8",
+    wordHighlight: "#5a4a2a",
   },
 };
 

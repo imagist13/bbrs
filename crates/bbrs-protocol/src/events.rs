@@ -1,4 +1,5 @@
 use bbrs_types::message::ImageInputCapability;
+use bbrs_types::presentation::ToolPresentation;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -34,6 +35,12 @@ pub enum ProtocolEvent {
         call_id: String,
         tool_name: String,
     },
+    ToolOutputDelta {
+        msg_id: String,
+        call_id: String,
+        tool_name: String,
+        text: String,
+    },
     ToolResult {
         msg_id: String,
         call_id: String,
@@ -43,6 +50,10 @@ pub enum ProtocolEvent {
         output_type: OutputType,
         #[serde(skip_serializing_if = "Option::is_none")]
         metadata: Option<Value>,
+        /// Structured display data. Clients that do not understand presentations
+        /// can continue rendering `output`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        presentation: Option<ToolPresentation>,
     },
     ToolCancelled {
         msg_id: String,

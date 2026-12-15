@@ -4,16 +4,19 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use bbrs_config::config::Config;
+use bbrs_process::{ProcessManager, ProcessManagerConfig};
 use bbrs_providers::LlmProvider;
 use bbrs_tools::edit::EditTool;
 use bbrs_tools::exec_command::ExecCommandTool;
 use bbrs_tools::glob::GlobTool;
 use bbrs_tools::grep::GrepTool;
+use bbrs_tools::managed_process::{ExecOutputTool, ExecStopTool};
 use bbrs_tools::read::ReadTool;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_tools::write::WriteTool;
 use bbrs_types::message::TokenUsage;
 
+use crate::agent_memory::CompleteTaskTool;
 use crate::engine::AgentEngine;
 use crate::output::OutputSink;
 use crate::output::null_sink::NullSink;
@@ -203,21 +206,37 @@ fn effective_child_tool_policy(parent: &ToolPolicy, allowed_tools: &[String]) ->
 }
 
 fn build_tool_registry(policy: &ToolPolicy, cwd: &Path, runtime_env: &[(String, String)]) -> ToolRegistry {
+    let process_manager = Arc::new(ProcessManager::new(ProcessManagerConfig::default()));
+    let exec_allowed = policy.allows("ExecCommand");
     let all_tools: Vec<(&str, Box<dyn bbrs_tools::Tool>)> = vec![
         ("Read", Box::new(ReadTool::new(None))),
         ("Write", Box::new(WriteTool::new(None))),
         ("Edit", Box::new(EditTool::new(None))),
         (
             "ExecCommand",
-            Box::new(ExecCommandTool::new_with_env(cwd.to_path_buf(), runtime_env.to_vec())),
+            Box::new(ExecCommandTool::new_with_manager(
+                cwd.to_path_buf(),
+                runtime_env.to_vec(),
+                Arc::clone(&process_manager),
+            )),
         ),
+        (
+            "ExecOutput",
+            Box::new(ExecOutputTool::new(Arc::clone(&process_manager))),
+        ),
+        ("ExecStop", Box::new(ExecStopTool::new(process_manager))),
         ("Grep", Box::new(GrepTool::new(cwd.to_path_buf()))),
         ("Glob", Box::new(GlobTool::new(cwd.to_path_buf()))),
+        ("CompleteTask", Box::new(CompleteTaskTool)),
     ];
 
     let mut registry = ToolRegistry::new();
     for (name, tool) in all_tools {
-        if policy.allows(name) {
+        let allowed = match name {
+            "ExecOutput" | "ExecStop" => exec_allowed,
+            _ => policy.allows(name),
+        };
+        if allowed {
             registry.register(tool);
         }
     }

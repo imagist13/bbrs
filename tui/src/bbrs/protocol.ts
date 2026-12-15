@@ -18,6 +18,35 @@ export interface Usage {
   cache_write_tokens?: number;
 }
 
+export interface DiffLine {
+  kind: "context" | "addition" | "deletion";
+  old_line?: number | null;
+  new_line?: number | null;
+  content: string;
+  content_truncated: boolean;
+}
+
+export interface DiffHunk {
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  lines: DiffLine[];
+}
+
+export interface FileChange {
+  path: string;
+  kind: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+  truncated: boolean;
+}
+
+export interface ToolPresentation {
+  changes: FileChange[];
+}
+
 interface EventBase<T extends string> {
   type: T;
 }
@@ -46,6 +75,12 @@ export type BbrsEvent =
       call_id: string;
       tool_name: string;
     })
+  | (EventBase<"tool_output_delta"> & {
+      msg_id: string;
+      call_id: string;
+      tool_name: string;
+      text: string;
+    })
   | (EventBase<"tool_result"> & {
       msg_id: string;
       call_id: string;
@@ -54,6 +89,7 @@ export type BbrsEvent =
       output: string;
       output_type: "text" | "diff" | "image";
       metadata?: Record<string, unknown>;
+      presentation?: ToolPresentation;
     })
   | (EventBase<"tool_cancelled"> & {
       msg_id: string;
@@ -85,6 +121,7 @@ const EVENT_TYPES = new Set([
   "thinking",
   "tool_request",
   "tool_running",
+  "tool_output_delta",
   "tool_result",
   "tool_cancelled",
   "stream_end",

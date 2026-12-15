@@ -22,6 +22,10 @@ impl ChildContainment {
     pub(crate) fn terminate(&self, child: &mut Child, child_id: Option<u32>) -> Result<()> {
         terminate_child(child, child_id, self)
     }
+
+    pub(crate) fn terminate_process(&self, child_id: Option<u32>) -> Result<()> {
+        terminate_process(child_id, self)
+    }
 }
 
 #[cfg(unix)]
@@ -76,8 +80,31 @@ fn terminate_child(child: &mut Child, child_id: Option<u32>, _containment: &Chil
     child.start_kill()
 }
 
+#[cfg(unix)]
+fn terminate_process(child_id: Option<u32>, _containment: &ChildContainment) -> Result<()> {
+    let target = child_id
+        .and_then(group_kill_target)
+        .ok_or_else(|| Error::new(std::io::ErrorKind::InvalidInput, "child process group is unavailable"))?;
+    let rc = unsafe { libc::kill(target, libc::SIGKILL) };
+    if rc == 0 {
+        return Ok(());
+    }
+
+    let err = Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
 #[cfg(windows)]
 fn terminate_child(_child: &mut Child, _child_id: Option<u32>, containment: &ChildContainment) -> Result<()> {
+    containment.job.terminate()
+}
+
+#[cfg(windows)]
+fn terminate_process(_child_id: Option<u32>, containment: &ChildContainment) -> Result<()> {
     containment.job.terminate()
 }
 

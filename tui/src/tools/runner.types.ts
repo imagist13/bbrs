@@ -123,6 +123,8 @@ export type ToolCallResultPending = {
 export type ToolCallResultRunning = {
   status: "executing";
   result?: undefined;
+  /** Host-only output streamed while the tool is still running. */
+  partialOutput?: string;
 };
 
 export type ToolCallPending = ToolCallBase & ToolCallResultPending;

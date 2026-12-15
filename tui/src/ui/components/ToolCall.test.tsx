@@ -88,4 +88,28 @@ describe("ToolCall component", () => {
     expect(lastFrame()).toContain("List");
     expect(lastFrame()).toContain("1 file");
   });
+
+  it("shows code being written while awaiting permission", () => {
+    const call = make({
+      toolName: "Write",
+      requestId: "write-code",
+      status: "permission_required",
+      input: {
+        file_path: "/test/example.ts",
+        content: "const answer = 42;\nconsole.log(answer);",
+      },
+      uiHint: {
+        kind: "fs",
+        path: "/test/example.ts",
+        message: "Write access",
+      },
+    });
+    const { lastFrame } = render(
+      <ToolCallView call={call} cwd="/test" onApprove={() => undefined} onReject={() => undefined} />,
+    );
+
+    expect(lastFrame()).toContain("Write code");
+    expect(lastFrame()).toContain("const answer = 42;");
+    expect(lastFrame()).toContain("console.log(answer);");
+  });
 });

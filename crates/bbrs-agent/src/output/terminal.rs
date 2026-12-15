@@ -31,6 +31,10 @@ impl OutputSink for TerminalSink {
         self.formatter.tool_call(name, input);
     }
 
+    fn emit_tool_update(&self, _tool_use_id: &str, _name: &str, text: &str) {
+        self.formatter.tool_update(text);
+    }
+
     fn emit_tool_result(&self, _tool_use_id: &str, name: &str, is_error: bool, content: &str) {
         self.formatter.tool_result(name, is_error, content);
     }

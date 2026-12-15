@@ -40,6 +40,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_returns_structured_presentation_without_changing_text_result() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("hello.py");
+        let input = json!({
+            "file_path": file_path.to_str().unwrap(),
+            "content": "print('one')\nprint('two')\n"
+        });
+
+        let output = WriteTool::new(None).execute_with_follow_up(input).await;
+
+        assert!(!output.result.is_error);
+        assert!(output.result.content.starts_with("Created "));
+        assert!(!output.result.content.contains("print"));
+        let change = &output.presentations[0].changes[0];
+        assert_eq!(change.additions, 2);
+        assert_eq!(change.hunks[0].lines[1].content, "print('two')");
+    }
+
+    #[tokio::test]
     async fn test_write_creates_parent_dirs() {
         let dir = tempdir().unwrap();
         let file_path = dir.path().join("subdir/nested/file.txt");

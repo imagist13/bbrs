@@ -9,6 +9,9 @@ pub trait OutputSink: Send + Sync {
     /// Announce a tool call.
     fn emit_tool_call(&self, tool_use_id: &str, name: &str, input: &str);
 
+    /// Stream host-only progress text while a tool is still running.
+    fn emit_tool_update(&self, _tool_use_id: &str, _name: &str, _text: &str) {}
+
     /// Display tool result.
     fn emit_tool_result(&self, tool_use_id: &str, name: &str, is_error: bool, content: &str);
 

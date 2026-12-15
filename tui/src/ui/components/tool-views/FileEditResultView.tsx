@@ -51,20 +51,20 @@ function calculateFullDiff(
       if (lineType === " ") {
         result.push({
           type: "unchanged",
-          content: line,
+          content: line.slice(1),
           oldLineNumber: oldLineNum++,
           newLineNumber: newLineNum++,
         });
       } else if (lineType === "+") {
         result.push({
           type: "added",
-          content: line,
+          content: line.slice(1),
           newLineNumber: newLineNum++,
         });
       } else if (lineType === "-") {
         result.push({
           type: "removed",
-          content: line,
+          content: line.slice(1),
           oldLineNumber: oldLineNum++,
         });
       }
@@ -155,10 +155,12 @@ export function FileEditResultView({
   result,
   cwd,
   toolCall,
+  expanded = false,
 }: {
   result: FileEditSuccessType;
   cwd: string;
   toolCall: ToolCall;
+  expanded?: boolean;
 }) {
   // Get content from input instead of result
   const oldContent = toolCall.input.old_string as string || "";
@@ -173,6 +175,9 @@ export function FileEditResultView({
 
   const hasChanges = diffLines.some((line) => line.type !== "unchanged");
   const terminalWidth = useTerminalWidth();
+  const lineLimit = expanded ? 240 : 14;
+  const visibleLines = diffLines.slice(0, lineLimit);
+  const remainingLines = diffLines.length - visibleLines.length;
 
   // Calculate dynamic line number widths using stats
   const oldLineNumberWidth = Math.max(
@@ -195,7 +200,7 @@ export function FileEditResultView({
       />
       {hasChanges ? (
         <Box flexDirection="column">
-          {diffLines.map((line, index) => {
+          {visibleLines.map((line, index) => {
             const lineBgColor =
               line.type === "added"
                 ? getCurrentTheme().diff.added
@@ -214,6 +219,8 @@ export function FileEditResultView({
                 ?.toString()
                 .padStart(newLineNumberWidth, " ") ||
               " ".repeat(newLineNumberWidth);
+            const sign =
+              line.type === "added" ? "+" : line.type === "removed" ? "-" : " ";
 
             return (
               <Box key={index} flexDirection="row" width="100%" gap={1}>
@@ -223,10 +230,21 @@ export function FileEditResultView({
                 <Box width={newLineNumberWidth}>
                   <Text>{newLineNumber}</Text>
                 </Box>
-                {/* 9 = 6 (parent UI left margin) + 2 (two gaps) + 1 (required buffer) */}
+                <Text
+                  color={
+                    line.type === "added"
+                      ? getCurrentTheme().diff.added
+                      : line.type === "removed"
+                        ? getCurrentTheme().diff.removed
+                        : undefined
+                  }
+                >
+                  {sign}
+                </Text>
+                {/* 11 = 6 (parent UI left margin) + 3 gaps + sign + buffer */}
                 <Box
                   width={
-                    terminalWidth - oldLineNumberWidth - newLineNumberWidth - 9
+                    terminalWidth - oldLineNumberWidth - newLineNumberWidth - 11
                   }
                   backgroundColor={lineBgColor}
                 >
@@ -235,6 +253,11 @@ export function FileEditResultView({
               </Box>
             );
           })}
+          {remainingLines > 0 ? (
+            <Text dimColor>
+              … {remainingLines} more lines · ctrl+o to expand
+            </Text>
+          ) : null}
         </Box>
       ) : null}
     </Box>

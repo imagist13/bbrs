@@ -1,7 +1,7 @@
 # Known Issues
 
-## Terminal Resize Problems
+No known issues.
 
-### Issue Description
-
-When the terminal window is resized during CLI operation, some UI elements may render multiple times, causing duplicate components and visual clutter in the interface.
+The transcript is now rendered in an application-managed full-screen viewport
+(alternate screen) with its own scrolling, so resizing reflows cleanly and
+mouse folding works on any visible row, including scrolled-up history.

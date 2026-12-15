@@ -992,7 +992,7 @@ default = "auto"                 # auto, powershell, pwsh, cmd, bash, zsh, sh, o
 # [auth]
 # auth_url = "https://claude.ai/oauth"
 # token_url = "https://claude.ai/oauth/token"
-# client_id = "aionrs"  # upstream-registered OAuth client id, intentionally unchanged
+# client_id = "bbrs"
 
 # Named profiles for quick switching (--profile <name>)
 # [profiles.deepseek]

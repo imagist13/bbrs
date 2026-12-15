@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Box, Text } from "ink";
 
 import { getCurrentTheme } from "../theme";
@@ -12,14 +12,11 @@ export interface CommandMessageProps {
   commandMessage: CommandCall;
 }
 
-export function CommandMessage({ commandMessage }: CommandMessageProps) {
+export const CommandMessage = memo(function CommandMessage({
+  commandMessage,
+}: CommandMessageProps) {
   const { commandName, status, result, error } = commandMessage;
   const terminalWidth = useTerminalWidth();
-
-  /**
-   * Loading animation for executing status
-   * Toggles between the icon and a blank space to create a blinking effect
-   */
   const [loadingIconIndex, setLoadingIconIndex] = useState(0);
   const loadingIcons = useMemo(() => ["●", " "], []);
 
@@ -27,23 +24,16 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
     if (status !== "executing") {
       return;
     }
-
     const interval = setInterval(() => {
       setLoadingIconIndex((prev) => (prev + 1) % loadingIcons.length);
     }, 500);
-
     return () => clearInterval(interval);
   }, [status, loadingIcons.length]);
 
-  // Special handling for /init command: don't render CommandMessage
-  // /init command's purpose is to send a prompt to LLM for project analysis
-  // The actual execution and results will be shown through normal LLM message flow
-  // This avoids duplicate UI elements and provides cleaner user experience
   if (commandName === "/init") {
     return null;
   }
 
-  // Special handling for /clear command: show "(No content)"
   if (commandName === "/clear") {
     return (
       <Box flexDirection="row" marginTop={1}>
@@ -52,34 +42,34 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
         </Box>
         <Box flexDirection="column" flexGrow={1}>
           <Text bold>{commandName}</Text>
-          <Box>
-            <Box>
-              <Text>⎿{"  "}</Text>
-            </Box>
-            <Text color={getCurrentTheme().secondary}>(no content)</Text>
-          </Box>
+          <Text color={getCurrentTheme().secondary}>⎿{"  "}(no content)</Text>
         </Box>
       </Box>
     );
   }
 
-  // Special handling for /compact command: compact display
-  if (commandName === "/compact") {
-    let iconColor: string | undefined = undefined;
-    let displayContent: React.ReactNode = "";
+  const renderIcon = (color: string | undefined) => (
+    <Text color={color}>
+      {status === "executing" ? loadingIcons[loadingIconIndex] : "●"}
+    </Text>
+  );
 
+  if (commandName === "/compact") {
     const compactResult = result as CompactResult;
+    let iconColor: string | undefined;
+    let displayContent: React.ReactNode;
 
     switch (status) {
       case "executing":
         iconColor = getCurrentTheme().secondary;
-        displayContent = <Text>compacting conversion...</Text>;
+        displayContent = <Text>compacting conversation…</Text>;
         break;
       case "success":
         iconColor = getCurrentTheme().success;
-        // Use markdown component for success result
-        displayContent = compactResult && (
+        displayContent = compactResult ? (
           <InkMarkdown>{compactResult}</InkMarkdown>
+        ) : (
+          <Text dimColor>(no summary)</Text>
         );
         break;
       case "error":
@@ -90,7 +80,6 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
         break;
     }
 
-    // Add auto-triggered indicator
     const commandDisplay = commandMessage.autoTriggered ? (
       <Box flexDirection="row" alignItems="center" gap={1}>
         <Text bold>{commandName}</Text>
@@ -102,17 +91,11 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
 
     return (
       <Box marginTop={1} width={terminalWidth - 4}>
-        <Box marginRight={1}>
-          <Text color={iconColor}>
-            {status === "executing" ? loadingIcons[loadingIconIndex] : "●"}
-          </Text>
-        </Box>
+        <Box marginRight={1}>{renderIcon(iconColor)}</Box>
         <Box flexDirection="column">
           {commandDisplay}
           <Box flexDirection="row">
-            <Box>
-              <Text>⎿{"  "}</Text>
-            </Box>
+            <Text>⎿{"  "}</Text>
             <Box flexDirection="column">{displayContent}</Box>
           </Box>
         </Box>
@@ -120,35 +103,23 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
     );
   }
 
-  // Special handling for /mcp command: show MCP server details
   if (commandName === "/mcp") {
-    let iconColor: string | undefined = undefined;
-    let displayContent: React.ReactNode = "";
-
-    const mcpResult = result as MCPResult;
-
-    switch (status) {
-      case "success":
-        iconColor = getCurrentTheme().success;
-        // Use MCPDetailView for success result
-        displayContent = <MCPDetailView serverStates={mcpResult} />;
-        break;
+    if (status !== "success") {
+      return null;
     }
-
+    const mcpResult = result as MCPResult;
     return (
       <Box marginTop={1} width={terminalWidth - 4}>
         <Box marginRight={1}>
-          <Text color={iconColor}>
-            {status === "executing" ? loadingIcons[loadingIconIndex] : "●"}
-          </Text>
+          {renderIcon(getCurrentTheme().success)}
         </Box>
         <Box flexDirection="column">
           <Text bold>{commandName}</Text>
           <Box flexDirection="row">
-            <Box>
-              <Text>⎿{"  "}</Text>
+            <Text>⎿{"  "}</Text>
+            <Box flexDirection="column">
+              <MCPDetailView serverStates={mcpResult} />
             </Box>
-            <Box flexDirection="column">{displayContent}</Box>
           </Box>
         </Box>
       </Box>
@@ -156,4 +127,6 @@ export function CommandMessage({ commandMessage }: CommandMessageProps) {
   }
 
   return null;
-}
+});
+
+export default CommandMessage;

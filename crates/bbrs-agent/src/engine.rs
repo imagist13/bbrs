@@ -3,12 +3,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::agent_memory::AgentMemory;
 use crate::cache_diagnostics::{CacheBreakDetector, CacheDiagnostic, CacheStats};
 use crate::commands::{CommandContext, CommandRegistry, CommandResult, SlashCommand, default_registry};
 use crate::compact::auto::{CompactError, autocompact, should_autocompact};
 use crate::compact::emergency::is_at_emergency_limit;
 use crate::compact::estimate::{estimate_tokens_from_tool_image, estimate_tokens_from_tool_result};
 use crate::compact::micro::{microcompact, should_microcompact};
+use crate::compact::pressure::{ContextPressure, assess, available_input_budget};
 use crate::compact::state::CompactState;
 use crate::confirm::ToolConfirmer;
 use crate::context_usage::{
@@ -16,7 +18,7 @@ use crate::context_usage::{
     estimate_tool_definitions_tokens,
 };
 use crate::error::AgentError;
-use crate::orchestration::{ExecutionControl, execute_tool_calls, execute_tool_calls_with_approval};
+use crate::orchestration::{ExecutionControl, execute_tool_calls_with_approval, execute_tool_calls_with_updates};
 use crate::output::OutputSink;
 use crate::plan::prompt::plan_mode_instructions;
 use crate::plan::state::PlanState;
@@ -39,6 +41,7 @@ use bbrs_protocol::ToolApprovalManager;
 use bbrs_protocol::events::ToolCategory;
 use bbrs_protocol::writer::ProtocolEmitter;
 use bbrs_providers::provider::{LlmProvider, create_provider};
+use bbrs_tools::ToolUpdateEmitter;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
 use bbrs_types::message::{ContentBlock, ImageInputCapability, Message, Role, StopReason, TokenUsage};
@@ -63,6 +66,14 @@ pub struct AgentResult {
 /// (or the whole answer) inside reasoning content; a normal turn with tools
 /// still available lets them recover, unlike the tool-less finalization path.
 const EMPTY_FINAL_RETRY_PROMPT: &str = "The previous response contained no visible answer text. Respond again now: provide the answer as visible text, or issue the intended tool call as a proper tool call. Do not leave the answer or tool calls inside reasoning.";
+
+const COMPLETION_GATE_PROMPT: &str = "\
+This task changed files or external state, but no validated completion action was recorded. \
+Do not close the task with ordinary assistant text. Review the working memory and current artifacts. \
+If the requested boundary has been observed, call CompleteTask with current evidence frame IDs. \
+If required evidence is missing, perform the missing check when possible. \
+If it cannot be checked, call CompleteTask with status partial or blocked and list the unresolved work. \
+Do not cite evidence that applies to an older artifact.";
 
 pub struct AgentEngine {
     // Provider request configuration.
@@ -121,6 +132,8 @@ pub struct AgentEngine {
     session_manager: Option<SessionManager>,
     /// Active session record updated as the conversation progresses.
     current_session: Option<Session>,
+    /// Immutable working-memory frames for the active session.
+    memory: AgentMemory,
 
     // Output and host protocol integration.
     /// Sink for user-visible and host-visible output events.
@@ -224,6 +237,7 @@ impl AgentEngine {
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd.clone(), runtime_env)),
             session_manager,
             current_session: None,
+            memory: AgentMemory::in_memory(),
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -294,6 +308,11 @@ impl AgentEngine {
         let context_state = session.context_state.clone();
         let mut compact_state = CompactState::new();
         compact_state.last_input_tokens = context_state.context_usage;
+        let mut memory = session_manager
+            .as_ref()
+            .map(|manager| AgentMemory::open(&manager.frame_log_path(&session.id)))
+            .unwrap_or_else(AgentMemory::in_memory);
+        memory.attach_memory_session(&session.id);
         let mut engine = Self {
             provider,
             model: config.model.clone(),
@@ -321,6 +340,7 @@ impl AgentEngine {
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd, runtime_env)),
             session_manager,
             current_session: Some(session),
+            memory,
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -499,6 +519,24 @@ impl AgentEngine {
                 .take()
                 .unwrap_or_else(|| Uuid::now_v7().to_string()),
         );
+        let turn_id = self
+            .current_turn_id
+            .clone()
+            .expect("current turn id was assigned above");
+        let session_id = self
+            .current_session
+            .as_ref()
+            .map(|session| session.id.clone())
+            .unwrap_or_else(|| format!("ephemeral-{turn_id}"));
+        let request_text = content_blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.memory.begin_run(&session_id, &turn_id, &request_text)?;
         self.output.emit_stream_start(msg_id);
 
         let user_tokens = estimate_content_tokens(&content_blocks);
@@ -532,6 +570,7 @@ impl AgentEngine {
 
             let tool_calls = match TurnOutcome::from_stream(outcome) {
                 TurnOutcome::ToolRound(outcome) => {
+                    self.emit_deferred_output(&outcome);
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
                     self.save_session();
@@ -541,6 +580,16 @@ impl AgentEngine {
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
                     self.save_session();
+                    if self.memory.completion_required(Utc::now()) {
+                        let correction = vec![ContentBlock::Text {
+                            text: COMPLETION_GATE_PROMPT.to_string(),
+                        }];
+                        self.record_local_context_addition(estimate_content_tokens(&correction));
+                        self.push_history(Role::User, correction);
+                        self.save_session();
+                        continue;
+                    }
+                    self.emit_deferred_output(&outcome);
                     return Ok(AgentResult {
                         text: outcome.assistant_text,
                         stop_reason: outcome.stop_reason,
@@ -549,6 +598,7 @@ impl AgentEngine {
                     });
                 }
                 TurnOutcome::Truncated(outcome) => {
+                    self.emit_deferred_output(&outcome);
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
                     self.save_session();
@@ -619,6 +669,7 @@ impl AgentEngine {
                 append_tool_loop_warning(&mut tool_results, warning);
             }
 
+            self.memory.record_tool_round(&tool_calls, &tool_results)?;
             self.emit_tool_results(&tool_calls, &tool_results);
             self.record_tool_context_estimate(&tool_results, &follow_up_blocks);
 
@@ -659,6 +710,15 @@ impl AgentEngine {
         self.cache_detector.record_request(&system, &tools);
 
         let mut messages = self.messages.clone();
+        if let Some(working_context) = self.memory.working_context(Utc::now()) {
+            // Working memory is compiled from immutable frames for each
+            // request. It survives history compaction without being discarded
+            // with individual tool results.
+            messages.push(Message::now(
+                Role::User,
+                vec![ContentBlock::Text { text: working_context }],
+            ));
+        }
         if let Some(prompt) = kind.control_prompt() {
             messages.push(Message::now(
                 Role::User,
@@ -686,14 +746,14 @@ impl AgentEngine {
             Vec::new()
         } else if self.plan_state.is_active {
             self.tools.to_tool_defs_filtered(|tool| {
-                self.tool_policy.allows(tool.name())
+                (self.tool_policy.allows(tool.name()) || tool.name() == "CompleteTask")
                     && (!tool.requires_image_input() || image_input.supports_images())
                     && tool.category() == ToolCategory::Info
                     && tool.name() != "EnterPlanMode"
             })
         } else {
             self.tools.to_tool_defs_filtered(|tool| {
-                self.tool_policy.allows(tool.name())
+                (self.tool_policy.allows(tool.name()) || tool.name() == "CompleteTask")
                     && (!tool.requires_image_input() || image_input.supports_images())
                     && tool.name() != "ExitPlanMode"
             })
@@ -733,7 +793,7 @@ impl AgentEngine {
                     .tools
                     .get(name)
                     .is_some_and(|tool| tool.requires_image_input() && !self.compat.image_input().supports_images());
-                (!self.tool_policy.allows(name) || capability_denied).then(|| name.clone())
+                ((!self.tool_policy.allows(name) && name != "CompleteTask") || capability_denied).then(|| name.clone())
             })
             .collect();
         let executable_tool_calls: Vec<_> = tool_calls
@@ -743,6 +803,8 @@ impl AgentEngine {
             .filter(|((_, malformed_reason), denied_name)| malformed_reason.is_none() && denied_name.is_none())
             .map(|((call, _), _)| call.clone())
             .collect();
+        let memory = &mut self.memory;
+        let mut control_handler = |call: &ContentBlock| memory.control_tool_result(call);
 
         let (executable_results, executable_modifiers, follow_up_blocks) = if executable_tool_calls.is_empty() {
             (Vec::new(), Vec::new(), Vec::new())
@@ -764,6 +826,7 @@ impl AgentEngine {
                 self.hooks.as_mut(),
                 self.compact_level,
                 self.toon_enabled,
+                Some(&mut control_handler),
             )
             .await
             {
@@ -775,13 +838,19 @@ impl AgentEngine {
             }
         } else {
             // Terminal mode: use interactive confirmation
-            match execute_tool_calls(
+            let output = Arc::clone(&self.output);
+            let update_emitter: ToolUpdateEmitter = Arc::new(move |call_id, tool_name, text| {
+                output.emit_tool_update(call_id, tool_name, text);
+            });
+            match execute_tool_calls_with_updates(
                 &self.tools,
                 &executable_tool_calls,
                 &self.confirmer,
                 self.hooks.as_mut(),
                 self.compact_level,
                 self.toon_enabled,
+                Some(&update_emitter),
+                Some(&mut control_handler),
             )
             .await
             {
@@ -883,7 +952,8 @@ impl AgentEngine {
             self.run_compaction().await?;
             let request = self.build_request(kind);
             let mut rx = self.provider.stream(&request).await?;
-            let outcome = self.consume_stream(&mut rx).await?;
+            let defer_output = self.memory.completion_required(Utc::now());
+            let outcome = self.consume_stream(&mut rx, defer_output).await?;
             let has_provider_usage = self.record_turn_usage(&outcome.usage);
             if !has_provider_usage {
                 let assistant_content = build_assistant_content(&outcome);
@@ -904,11 +974,14 @@ impl AgentEngine {
     ) -> Result<AgentResult, AgentError> {
         let outcome = self.run_turn(TurnKind::Finalization(reason)).await?;
         let combined_text = format!("{}{}", prefix_text, outcome.assistant_text);
+        let completion_blocked = self.memory.completion_required(Utc::now());
         let is_success = outcome.tool_calls.is_empty()
             && outcome.stop_reason == StopReason::EndTurn
-            && !outcome.assistant_text.trim().is_empty();
+            && !outcome.assistant_text.trim().is_empty()
+            && !completion_blocked;
 
         if is_success {
+            self.emit_deferred_output(&outcome);
             let assistant_content = build_assistant_content(&outcome);
             self.push_history(Role::Assistant, assistant_content);
             self.save_session();
@@ -931,7 +1004,11 @@ impl AgentEngine {
         );
         let fallback = reason.fallback_prompt();
         self.output.emit_error(fallback);
-        let fallback_text = if combined_text.trim().is_empty() {
+        let fallback_text = if completion_blocked {
+            "The task changed files or external state but stopped before validated completion. \
+             The requested outcome remains unverified."
+                .to_string()
+        } else if combined_text.trim().is_empty() {
             fallback.to_string()
         } else {
             combined_text
@@ -954,11 +1031,16 @@ impl AgentEngine {
 
     /// Drain one provider stream into a [`StreamOutcome`].
     ///
-    /// Emits text/thinking/tool-call events to the output sink as they arrive
-    /// and accumulates the assistant text, thinking block, tool calls, stop
-    /// reason and usage for the caller. Returns early on `LlmEvent::Error`.
-    async fn consume_stream(&self, rx: &mut Receiver<LlmEvent>) -> Result<StreamOutcome, AgentError> {
+    /// Emits events as they arrive unless the completion gate must inspect the
+    /// turn before any final text becomes user-visible. Returns early on
+    /// `LlmEvent::Error`.
+    async fn consume_stream(
+        &self,
+        rx: &mut Receiver<LlmEvent>,
+        defer_output: bool,
+    ) -> Result<StreamOutcome, AgentError> {
         let mut assistant_text = String::new();
+        let mut deferred_text = Vec::new();
         let mut thinking_text = String::new();
         let mut thinking_signature: Option<String> = None;
         let mut provider_items: Vec<ContentBlock> = Vec::new();
@@ -969,7 +1051,11 @@ impl AgentEngine {
         while let Some(event) = rx.recv().await {
             match event {
                 LlmEvent::TextDelta(text) => {
-                    self.output.emit_text_delta(&text, &self.msg_id);
+                    if defer_output {
+                        deferred_text.push(text.clone());
+                    } else {
+                        self.output.emit_text_delta(&text, &self.msg_id);
+                    }
                     assistant_text.push_str(&text);
                 }
                 LlmEvent::ToolUse { id, name, input, extra } => {
@@ -988,7 +1074,9 @@ impl AgentEngine {
                         );
                     }
                     let input_str = to_string(&input).unwrap_or_default();
-                    self.output.emit_tool_call(&id, &name, &input_str);
+                    if !defer_output {
+                        self.output.emit_tool_call(&id, &name, &input_str);
+                    }
                     tool_calls.push(ContentBlock::ToolUse { id, name, input, extra });
                 }
                 LlmEvent::ThinkingDelta(text) => {
@@ -1022,7 +1110,24 @@ impl AgentEngine {
             tool_calls,
             stop_reason,
             usage,
+            output_deferred: defer_output,
+            deferred_text,
         })
+    }
+
+    fn emit_deferred_output(&self, outcome: &StreamOutcome) {
+        if !outcome.output_deferred {
+            return;
+        }
+        for text in &outcome.deferred_text {
+            self.output.emit_text_delta(text, &self.msg_id);
+        }
+        for call in &outcome.tool_calls {
+            if let ContentBlock::ToolUse { id, name, input, .. } = call {
+                self.output
+                    .emit_tool_call(id, name, &to_string(input).unwrap_or_default());
+            }
+        }
     }
 
     /// Fold one turn's token usage into the running totals and replace the
@@ -1124,43 +1229,21 @@ impl AgentEngine {
 
     /// Run the multi-level compaction pipeline before each API call.
     ///
-    /// Execution order: microcompact → autocompact → emergency check.
-    /// After a successful autocompact the emergency check is skipped
-    /// because the context has been significantly reduced.
+    /// Execution order: autocompact → microcompact fallback → emergency check.
+    /// When an LLM summary is due, it must see the original tool results:
+    /// clearing those results first makes the facts unavailable to the
+    /// summarizer and forces the agent to rediscover them after compaction.
+    /// Microcompaction remains as a no-LLM fallback when autocompact is not
+    /// due, fails, or is disabled by its circuit breaker.
     async fn run_compaction(&mut self) -> Result<(), AgentError> {
-        // 1. Microcompact (lightweight, no LLM call)
-        if should_microcompact(&self.messages, &self.compact_config) {
-            let result = microcompact(&mut self.messages, &self.compact_config);
-            if result.cleared_count > 0 {
-                self.output.emit_info(&format!(
-                    "Microcompact: cleared {} tool results (~{} tokens freed)",
-                    result.cleared_count, result.estimated_tokens_freed
-                ));
-                self.context_state.record_microcompact();
-                self.sync_compact_watermark();
-                self.save_session();
-            }
-        }
-
-        // 2. Autocompact (LLM summarization)
+        // 1. Autocompact (LLM summarization). This runs before destructive
+        // tool-result clearing so the summary can preserve observed facts.
         let mut compacted = false;
+        let mut pressure_tokens = self.compact_state.last_input_tokens;
+        let pressure = assess(pressure_tokens, &self.compact_config);
         let should_compact = should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
         if should_compact {
             info!(target: "bbrs_agent", context_tokens = self.compact_state.last_input_tokens, "context compaction triggered");
-            let threshold = if let Some(pct) = self.compact_config.autocompact_threshold_pct {
-                let t = self.compact_config.context_window * pct as usize / 100;
-                self.output.emit_info(&format!(
-                    "Autocompact threshold: {} tokens ({}% of {})",
-                    t, pct, self.compact_config.context_window
-                ));
-                t
-            } else {
-                self.compact_config
-                    .context_window
-                    .saturating_sub(self.compact_config.output_reserve)
-                    .saturating_sub(self.compact_config.autocompact_buffer)
-            };
-            let _ = threshold;
         }
         if should_compact && !self.compact_state.is_circuit_broken(&self.compact_config) {
             let provider = Arc::clone(&self.provider);
@@ -1176,6 +1259,7 @@ impl AgentEngine {
             .await
             {
                 Ok(result) => {
+                    self.memory.record_context_fold(&result.summary_text)?;
                     self.output.emit_info(&format!(
                         "Autocompact: summarized {} messages ({} tokens → compact)",
                         result.messages_summarized, result.pre_compact_tokens
@@ -1217,10 +1301,41 @@ impl AgentEngine {
             }
         }
 
-        // 3. Emergency check (skip if autocompact just succeeded)
-        if !compacted && is_at_emergency_limit(self.compact_state.last_input_tokens, &self.compact_config) {
+        // 2. Microcompact fallback (lightweight, no LLM call). A successful
+        // autocompact has already replaced the old messages, so clearing
+        // results again would only discard details in the new summary.
+        let mandatory_fold = self.compact_config.enabled && pressure >= ContextPressure::Orange;
+        if !compacted && (mandatory_fold || should_microcompact(&self.messages, &self.compact_config)) {
+            let result = microcompact(&mut self.messages, &self.compact_config);
+            if result.cleared_count > 0 {
+                pressure_tokens = pressure_tokens.saturating_sub(result.estimated_tokens_freed as u64);
+                self.output.emit_info(&format!(
+                    "Microcompact: cleared {} tool results (~{} tokens freed)",
+                    result.cleared_count, result.estimated_tokens_freed
+                ));
+                self.context_state.record_microcompact();
+                self.sync_compact_watermark();
+                self.save_session();
+            }
+        }
+
+        // Orange pressure must not send the un-folded request. Microcompact is
+        // the deterministic fallback when the LLM summary failed or its
+        // circuit breaker is open.
+        if !compacted
+            && self.compact_config.enabled
+            && assess(pressure_tokens, &self.compact_config) >= ContextPressure::Orange
+        {
             return Err(AgentError::ContextTooLong {
-                input_tokens: self.compact_state.last_input_tokens,
+                input_tokens: pressure_tokens,
+                limit: available_input_budget(&self.compact_config) as usize,
+            });
+        }
+
+        // 3. Emergency check (skip if autocompact just succeeded)
+        if !compacted && is_at_emergency_limit(pressure_tokens, &self.compact_config) {
+            return Err(AgentError::ContextTooLong {
+                input_tokens: pressure_tokens,
                 limit: self
                     .compact_config
                     .context_window
@@ -1278,6 +1393,8 @@ impl AgentEngine {
             session.context_state = self.context_state.clone();
             mgr.save(&session)?;
             info!(target: "bbrs_agent", session_id = %session.id, provider = %provider_name, model = %self.model, "session started");
+            self.memory
+                .attach_session(&session.id, &mgr.frame_log_path(&session.id))?;
             self.current_session = Some(session);
         }
         Ok(())
@@ -1528,12 +1645,12 @@ impl AgentEngine {
     /// `run()` while tools are executing, the assistant `tool_use` message may
     /// already be in memory without its matching results. Add synthetic error
     /// results so the next request can safely reuse this history.
-    pub fn abort_current_turn(&mut self, reason: &str) {
+    pub fn abort_current_turn(&mut self, reason: &str) -> Vec<(String, String)> {
         let Some(last_message) = self.messages.last() else {
-            return;
+            return Vec::new();
         };
         if last_message.role != Role::Assistant {
-            return;
+            return Vec::new();
         }
 
         let pending_results: Vec<_> = last_message
@@ -1548,11 +1665,11 @@ impl AgentEngine {
             .collect();
 
         if pending_results.is_empty() {
-            return;
+            return Vec::new();
         }
 
         let result_blocks: Vec<ContentBlock> = pending_results
-            .into_iter()
+            .iter()
             .map(|(tool_use_id, name)| {
                 info!(
                     target: "bbrs_agent",
@@ -1560,9 +1677,9 @@ impl AgentEngine {
                     tool = %name,
                     "closing pending tool_use after abort"
                 );
-                self.output.emit_tool_result(&tool_use_id, &name, true, reason);
+                self.output.emit_tool_result(tool_use_id, name, true, reason);
                 ContentBlock::ToolResult {
-                    tool_use_id,
+                    tool_use_id: tool_use_id.clone(),
                     content: reason.to_string(),
                     is_error: true,
                 }
@@ -1572,6 +1689,7 @@ impl AgentEngine {
         self.record_tool_context_estimate(&result_blocks, &[]);
         self.push_history(Role::User, result_blocks);
         self.save_session();
+        pending_results
     }
 
     /// Run stop hooks when the agent session ends

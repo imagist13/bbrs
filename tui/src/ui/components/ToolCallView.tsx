@@ -3,7 +3,7 @@ import { Box, Text } from "ink";
 
 import type { PermissionOption } from "../../permissions/types";
 import type { ToolCall } from "../../tools/runner.types";
-import { getCurrentTheme } from "../../ui/theme";
+import { getCurrentTheme } from "../theme";
 import PermissionSelector from "./PermissionSelector";
 import { getToolCallTitle } from "./tool-views";
 import { useTerminalWidth } from "../hooks/useTerminalWidth";
@@ -11,30 +11,20 @@ import { useTerminalWidth } from "../hooks/useTerminalWidth";
 export interface ToolCallViewProps {
   call: ToolCall;
   cwd: string;
-  renderView?: (toolCall: ToolCall, cwd: string) => React.ReactNode;
+  renderView?: (
+    toolCall: ToolCall,
+    cwd: string,
+    expanded: boolean,
+  ) => React.ReactNode;
   onApprove?: (requestId: string, option: PermissionOption) => void;
   onReject?: (requestId: string) => void;
+  expanded?: boolean;
 }
 
 /**
- * ToolCall component displays the lifecycle of a single tool execution.
- *
- * Rendering structure (similar to Claude Code):
- *   Tool Name (Input params)
- *   ⎿  Status/Result
- *
- * Statuses:
- * - pending: Waiting to execute
- * - executing: Currently running
- * - permission_required: Waiting for user approval
- * - success: Completed successfully (shows results if available)
- * - error: Failed with error (shows error details)
- * - abort: Aborted by user (currently doesn't show partial results)
- * - permission_denied: Permission was rejected by user
- *
- * Important: For abort status, we currently don't render results because:
- * 1. Current tool implementations don't return partial results when aborted
- * 2. Future designs may include sophisticated logic to determine partial result validity
+ * Live tool lifecycle view used while a call is pending, executing, waiting
+ * for permission, or failed while still in the live area. Completed calls in
+ * the transcript are rendered by TranscriptToolRows instead.
  */
 export function ToolCallView({
   call,
@@ -42,47 +32,50 @@ export function ToolCallView({
   renderView,
   onApprove,
   onReject,
+  expanded = true,
 }: ToolCallViewProps) {
   const { status, requestId } = call;
-  let { toolName, toolInput } = getToolCallTitle(call, cwd);
-
+  const { toolName, toolInput } = getToolCallTitle(call, cwd);
+  const agentCode = getAgentCodePreview(call);
   const terminalWidth = useTerminalWidth();
-
-  // Truncate toolInput if it exceeds available width (terminalWidth - 20)
-  const maxWidth = Math.max(10, terminalWidth - 20); // Ensure minimum width
-  let displayToolInput = toolInput;
-  if (toolInput && toolInput.length > maxWidth) {
-    displayToolInput = toolInput.slice(0, maxWidth - 2) + "..";
-  }
+  const maxWidth = Math.max(10, terminalWidth - 20);
+  const displayToolInput =
+    toolInput && toolInput.length > maxWidth
+      ? `${toolInput.slice(0, maxWidth - 2)}..`
+      : toolInput;
 
   return (
     <Box flexDirection="column" width={terminalWidth - 4}>
-      {/* First layer: Tool title with bold toolName */}
       <Text>
         <Text bold>{toolName}</Text>
         <Text>{displayToolInput ? `(${displayToolInput})` : ""}</Text>
       </Text>
 
-      {/* Second layer: Status/Result with ⎿  prefix */}
-      {status === "pending" && (
-        <Box>
-          <Text dimColor>⎿{"  "}Pending...</Text>
-        </Box>
-      )}
+      {(status === "executing" || status === "permission_required") && agentCode ? (
+        <AgentCodePreview
+          label={agentCode.label}
+          code={agentCode.code}
+          expanded={expanded}
+        />
+      ) : null}
 
-      {status === "executing" && (
-        <Box>
-          <Text>⎿{"  "}Running...</Text>
-        </Box>
+      {status === "pending" && (
+        <Text dimColor>⎿{"  "}Pending...</Text>
       )}
+      {status === "executing" && (
+        <Text>⎿{"  "}Running...</Text>
+      )}
+      {status === "executing" && call.partialOutput ? (
+        <Box marginLeft={4}>
+          <Text dimColor>{call.partialOutput}</Text>
+        </Box>
+      ) : null}
 
       {status === "permission_required" && (
         <Box flexDirection="column">
-          <Box>
-            <Text color={getCurrentTheme().warning}>
-              ⎿{"  "}Waiting for permission...
-            </Text>
-          </Box>
+          <Text color={getCurrentTheme().warning}>
+            ⎿{"  "}Waiting for permission...
+          </Text>
           <Box marginLeft={1}>
             <PermissionSelector
               uiHint={call.uiHint!}
@@ -100,59 +93,79 @@ export function ToolCallView({
       )}
 
       {status === "abort" && (
-        <Box>
-          <Text color={getCurrentTheme().error}>
-            ⎿{"  "}Interrupted by user
-          </Text>
-        </Box>
+        <Text color={getCurrentTheme().error}>
+          ⎿{"  "}Interrupted by user
+        </Text>
       )}
-
       {status === "permission_denied" && (
-        <Box flexDirection="column">
-          <Box>
-            <Text color={getCurrentTheme().error}>
-              ⎿{"  "}
-              {call.rejectionReason === "timeout"
-                ? "Permission request timed out"
-                : "Rejected by user"}
-            </Text>
-          </Box>
-        </Box>
+        <Text color={getCurrentTheme().error}>
+          ⎿{"  "}
+          {call.rejectionReason === "timeout"
+            ? "Permission request timed out"
+            : "Rejected by user"}
+        </Text>
       )}
-
       {status === "error" && (
+        <Text color={getCurrentTheme().error}>
+          ⎿{"  "}
+          {call.result.message}
+        </Text>
+      )}
+      {status === "success" && renderView ? (
         <Box>
-          <ErrorView message={call.result.message} />
+          <Text>⎿{"  "}</Text>
+          <Box>{renderView(call, cwd, expanded)}</Box>
         </Box>
-      )}
-
-      {status === "success" && (
-        <>
-          {renderView && (
-            <Box>
-              <Box>
-                <Text>⎿{"  "}</Text>
-              </Box>
-              <Box>{renderView(call, cwd)}</Box>
-            </Box>
-          )}
-        </>
-      )}
+      ) : null}
+      {status === "success" && !renderView ? (
+        <Text dimColor>⎿{"  "}Completed</Text>
+      ) : null}
     </Box>
   );
 }
 
-interface ErrorViewProps {
-  message: string;
+function getAgentCodePreview(
+  call: ToolCall,
+): { label: string; code: string } | undefined {
+  if (call.toolName === "Write" && typeof call.input.content === "string") {
+    return { label: "Write code", code: call.input.content };
+  }
+  if (call.toolName === "Edit" && typeof call.input.new_string === "string") {
+    const oldCode =
+      typeof call.input.old_string === "string" ? call.input.old_string : "";
+    return {
+      label: oldCode ? "Edit code" : "Add code",
+      code: oldCode
+        ? `- ${oldCode.replaceAll("\n", "\n- ")}\n+ ${call.input.new_string.replaceAll("\n", "\n+ ")}`
+        : call.input.new_string,
+    };
+  }
+  return undefined;
 }
 
-function ErrorView({ message }: ErrorViewProps) {
+function AgentCodePreview({
+  label,
+  code,
+  expanded,
+}: {
+  label: string;
+  code: string;
+  expanded: boolean;
+}) {
+  const lines = code.replace(/\n$/, "").split("\n");
+  const lineLimit = expanded ? 120 : 8;
+  const visible = lines.slice(0, lineLimit);
   return (
-    <Box>
-      <Text color={getCurrentTheme().error}>
-        ⎿{"  "}
-        {message}
-      </Text>
+    <Box marginLeft={4} flexDirection="column" marginTop={1}>
+      <Text dimColor>{label}</Text>
+      {visible.map((line, index) => (
+        <Text key={index} dimColor>
+          {String(index + 1).padStart(3, " ")} │ {line}
+        </Text>
+      ))}
+      {lines.length > visible.length ? (
+        <Text dimColor>… {lines.length - visible.length} more lines</Text>
+      ) : null}
     </Box>
   );
 }

@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 
-// Global state for terminal width tracking
+// Global state for terminal size tracking
 let globalWidth = process.stdout.columns || 80;
+let globalRows = process.stdout.rows || 24;
 let globalListeners = new Set<() => void>();
 let isGlobalListenerSetup = false;
 
@@ -13,6 +14,7 @@ function setupGlobalResizeListener() {
 
   const handleResize = () => {
     globalWidth = process.stdout.columns || 80;
+    globalRows = process.stdout.rows || 24;
     // Notify all listeners
     globalListeners.forEach((listener) => listener());
   };
@@ -49,4 +51,34 @@ export function useTerminalWidth(): number {
   }, []);
 
   return width;
+}
+
+export interface TerminalSize {
+  columns: number;
+  rows: number;
+}
+
+/**
+ * Tracks both terminal columns and rows for full-screen viewport layouts.
+ */
+export function useTerminalSize(): TerminalSize {
+  const [size, setSize] = useState<TerminalSize>({
+    columns: globalWidth,
+    rows: globalRows,
+  });
+
+  useEffect(() => {
+    setupGlobalResizeListener();
+
+    const handleUpdate = () => {
+      setSize({ columns: globalWidth, rows: globalRows });
+    };
+
+    globalListeners.add(handleUpdate);
+    return () => {
+      globalListeners.delete(handleUpdate);
+    };
+  }, []);
+
+  return size;
 }

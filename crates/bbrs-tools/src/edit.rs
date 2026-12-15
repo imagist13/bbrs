@@ -6,10 +6,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use bbrs_protocol::events::ToolCategory;
+use bbrs_types::presentation::{FileChangeKind, ToolPresentation};
 use bbrs_types::tool::{JsonSchema, ToolResult};
 
-use crate::Tool;
+use crate::diff::build_file_change;
 use crate::file_cache::{FileStateCache, file_mtime_ms, update_cache_after_write};
+use crate::{Tool, ToolExecutionOutput};
 
 #[derive(Clone, Copy)]
 enum LineEnding {
@@ -297,6 +299,25 @@ impl Tool for EditTool {
         ToolResult {
             content: format!("Edited {}: replaced {} occurrence(s)", file_path, match_count),
             is_error: false,
+        }
+    }
+
+    async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
+        let path = input["file_path"].as_str().map(str::to_string);
+        let old_text = path.as_deref().and_then(|path| std::fs::read_to_string(path).ok());
+        let result = self.execute(input).await;
+        let presentation = match (result.is_error, path, old_text) {
+            (false, Some(path), Some(old_text)) => std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|new_text| build_file_change(&path, &old_text, &new_text, FileChangeKind::Modified))
+                .map(|change| ToolPresentation { changes: vec![change] }),
+            _ => None,
+        };
+
+        ToolExecutionOutput {
+            result,
+            follow_up_blocks: Vec::new(),
+            presentations: presentation.into_iter().collect(),
         }
     }
 

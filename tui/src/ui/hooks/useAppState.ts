@@ -6,7 +6,13 @@ import type { LLMMessage, Session } from "../../sessions/types";
 import { wrapAsLLMMessage } from "../../sessions/types";
 import type { UIFeedMessage } from "../types";
 import type { ToolCall } from "../../tools/runner.types";
-import type { TokenUsage } from "../../llm/client";
+import type { CompactionNotice } from "../compaction";
+import {
+  EMPTY_TOKEN_USAGE,
+  recordTokenUsage as accumulateTokenUsage,
+  type SessionTokenUsage,
+  type TokenUsageSnapshot,
+} from "../tokenUsage";
 import { createDebugAppState } from "../debug/appStateDebug";
 import {
   isTerminalToolState,
@@ -71,8 +77,8 @@ export type AppState = {
   /** Prompt to execute (set by commands that need agent execution) */
   promptToExecute?: string;
 
-  /** Token usage for current session */
-  tokenUsage: TokenUsage;
+  /** Token usage for current session (context occupancy + cumulative totals) */
+  tokenUsage: SessionTokenUsage;
 
   clearNum: number;
 
@@ -118,7 +124,8 @@ type Action =
       commandCall: CommandCall;
     }
   | { type: "CLEAR_SESSION" }
-  | { type: "UPDATE_TOKEN_USAGE"; tokenUsage: TokenUsage }
+  | { type: "UPDATE_TOKEN_USAGE"; snapshot: TokenUsageSnapshot }
+  | { type: "ADD_COMPACTION_NOTICE"; notice: CompactionNotice }
   | { type: "MCP_SERVER_UPDATE"; payload: MCPServerState };
 
 /**
@@ -134,7 +141,7 @@ type Action =
  * @param action Action to apply
  * @returns New state
  */
-function reducer(state: AppState, action: Action): AppState {
+export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "EXECUTE_PROMPT":
       return { ...state, promptToExecute: action.prompt };
@@ -264,14 +271,16 @@ function reducer(state: AppState, action: Action): AppState {
         );
       }
 
-      // Check for duplicate tool calls
+      // Protocol events can be observed in the same render batch. In
+      // particular, a fast tool may emit running and result together, and both
+      // handlers may dispatch ADD_TOOL_CALL before either render is committed.
+      // Treat this action as an idempotent "ensure exists": the first event owns
+      // the call details and later events must not regress its state.
       const duplicateIndex = state.toolCalls.findIndex(
         (call) => call.requestId === toolCall.requestId,
       );
       if (duplicateIndex !== -1) {
-        throw new Error(
-          `ADD_TOOL_CALL: Tool call with requestId ${toolCall.requestId} already exists. This indicates a duplicate call or bug in the tool execution logic.`,
-        );
+        return state;
       }
 
       return {
@@ -448,11 +457,7 @@ function reducer(state: AppState, action: Action): AppState {
         messages: [state.messages[state.messages.length - 1]],
         toolCalls: [],
         error: undefined,
-        tokenUsage: {
-          prompt_tokens: 0,
-          completion_tokens: 0,
-          total_tokens: 0,
-        },
+        tokenUsage: EMPTY_TOKEN_USAGE,
         clearNum: state.clearNum + 1,
       };
 
@@ -465,7 +470,13 @@ function reducer(state: AppState, action: Action): AppState {
     case "UPDATE_TOKEN_USAGE":
       return {
         ...state,
-        tokenUsage: action.tokenUsage,
+        tokenUsage: accumulateTokenUsage(state.tokenUsage, action.snapshot),
+      };
+
+    case "ADD_COMPACTION_NOTICE":
+      return {
+        ...state,
+        messages: [...state.messages, action.notice],
       };
 
     default:
@@ -569,11 +580,7 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
     toolCalls: initialData.toolCalls,
     currentApprovalMode: initialApprovalMode,
     promptToExecute: undefined,
-    tokenUsage: {
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0,
-    },
+    tokenUsage: EMPTY_TOKEN_USAGE,
     clearNum: 0,
     mcp: [],
   });
@@ -780,8 +787,11 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
     /**
      * Update token usage for the current session.
      */
-    updateTokenUsage: useCallback((tokenUsage: TokenUsage) => {
-      dispatch({ type: "UPDATE_TOKEN_USAGE", tokenUsage });
+    updateTokenUsage: useCallback((snapshot: TokenUsageSnapshot) => {
+      dispatch({ type: "UPDATE_TOKEN_USAGE", snapshot });
+    }, []),
+    addCompactionNotice: useCallback((notice: CompactionNotice) => {
+      dispatch({ type: "ADD_COMPACTION_NOTICE", notice });
     }, []),
   };
 

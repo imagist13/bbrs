@@ -28,16 +28,16 @@ struct PendingConfig {
 }
 
 /// Run the engine on `content`, racing it against control commands on
-/// `cmd_rx`. Returns `true` if a `Stop` command was received while the
-/// message was in flight (caller should end the session).
+/// `cmd_rx`. A `Stop` command cancels only the in-flight turn; the session
+/// remains ready for the next user message.
 pub(super) async fn handle(
     msg_id: &str,
     content: &str,
     engine: &mut AgentEngine,
     cmd_rx: &mut UnboundedReceiver<ProtocolCommand>,
     ctx: &StreamContext,
-) -> bool {
-    let mut stopped = false;
+) {
+    let mut interrupted = false;
     let mut pending_config: Option<PendingConfig> = None;
     let mut mode_changed = false;
 
@@ -75,7 +75,7 @@ pub(super) async fn handle(
                             ctx.approval_manager.resolve(&call_id, ToolApprovalResult::Denied { reason });
                         }
                         ProtocolCommand::Stop => {
-                            stopped = true;
+                            interrupted = true;
                             break;
                         }
                         ProtocolCommand::SetConfig {
@@ -119,6 +119,18 @@ pub(super) async fn handle(
         }
     }
 
+    if interrupted {
+        let reason = "Tool execution was interrupted by user";
+        for (call_id, _tool_name) in engine.abort_current_turn(reason) {
+            let _ = ctx.writer.emit(&ProtocolEvent::ToolCancelled {
+                msg_id: msg_id.to_string(),
+                call_id,
+                reason: "user_interrupted".to_string(),
+            });
+        }
+        ctx.output.emit_stream_end(msg_id, 0, 0, 0, 0, 0);
+    }
+
     if let Some(config) = pending_config.take() {
         let changes = engine.apply_config_update(
             config.model,
@@ -140,6 +152,4 @@ pub(super) async fn handle(
         ctx.protocol_sink
             .emit_config_changed(engine.compat(), ctx.has_mcp, &ctx.approval_manager.current_mode());
     }
-
-    stopped
 }

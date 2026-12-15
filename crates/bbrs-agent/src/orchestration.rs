@@ -6,9 +6,11 @@ use bbrs_protocol::events::{OutputType, ProtocolEvent, ToolCategory, ToolInfo, T
 use bbrs_protocol::writer::ProtocolEmitter;
 use bbrs_protocol::{ToolApprovalManager, ToolApprovalResult};
 use bbrs_types::message::ContentBlock;
+use bbrs_types::presentation::ToolPresentation;
 use bbrs_types::skill_types::ContextModifier;
 use bbrs_types::tool::ToolResult;
 
+use bbrs_tools::ToolUpdateEmitter;
 use bbrs_tools::registry::ToolRegistry;
 
 /// The combined output of a tool execution batch: protocol content blocks
@@ -17,6 +19,15 @@ pub struct ToolCallOutcome {
     pub results: Vec<ContentBlock>,
     pub modifiers: Vec<Option<ContextModifier>>,
     pub follow_up_blocks: Vec<ContentBlock>,
+}
+
+pub type ToolControlHandler<'a> = dyn FnMut(&ContentBlock) -> Option<ToolResult> + Send + 'a;
+
+struct SingleToolExecution {
+    block: ContentBlock,
+    modifier: Option<ContextModifier>,
+    follow_up_blocks: Vec<ContentBlock>,
+    presentations: Vec<ToolPresentation>,
 }
 
 impl std::ops::Deref for ToolCallOutcome {
@@ -37,9 +48,34 @@ pub async fn execute_tool_calls(
     registry: &ToolRegistry,
     tool_calls: &[ContentBlock],
     confirmer: &Arc<Mutex<ToolConfirmer>>,
+    hooks: Option<&mut HookEngine>,
+    compaction_level: bbrs_compact::CompactLevel,
+    toon_enabled: bool,
+) -> Result<ToolCallOutcome, ExecutionControl> {
+    execute_tool_calls_with_updates(
+        registry,
+        tool_calls,
+        confirmer,
+        hooks,
+        compaction_level,
+        toon_enabled,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Execute tool calls while routing host-only progress updates to the supplied emitter.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_tool_calls_with_updates(
+    registry: &ToolRegistry,
+    tool_calls: &[ContentBlock],
+    confirmer: &Arc<Mutex<ToolConfirmer>>,
     mut hooks: Option<&mut HookEngine>,
     compaction_level: bbrs_compact::CompactLevel,
     toon_enabled: bool,
+    update_emitter: Option<&ToolUpdateEmitter>,
+    mut control_handler: Option<&mut ToolControlHandler<'_>>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
@@ -64,16 +100,32 @@ pub async fn execute_tool_calls(
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
             let futures: Vec<_> = approved
                 .iter()
-                .map(|call| execute_single(registry, call, hooks_shared, compaction_level, toon_enabled))
+                .map(|call| {
+                    execute_single(
+                        registry,
+                        call,
+                        hooks_shared,
+                        compaction_level,
+                        toon_enabled,
+                        update_emitter,
+                    )
+                })
                 .collect();
             let batch_results = futures::future::join_all(futures).await;
-            for (block, modifier, blocks) in batch_results {
-                results.push(block);
-                modifiers.push(modifier);
-                follow_up_blocks.extend(blocks);
+            for execution in batch_results {
+                results.push(execution.block);
+                modifiers.push(execution.modifier);
+                follow_up_blocks.extend(execution.follow_up_blocks);
             }
         } else {
             for call in &batch.calls {
+                if let Some(handler) = control_handler.as_deref_mut()
+                    && let Some(result) = handler(call)
+                {
+                    results.push(control_result_block(call, result));
+                    modifiers.push(None);
+                    continue;
+                }
                 match confirm_call(confirmer, call)? {
                     Some(denied) => {
                         results.push(denied);
@@ -81,21 +133,25 @@ pub async fn execute_tool_calls(
                     }
                     None => {
                         // Reborrow as shared for execute_single, then reclaim mut for merge.
-                        let block;
-                        let modifier;
-                        let blocks;
                         {
                             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
-                            (block, modifier, blocks) =
-                                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled).await;
+                            let execution = execute_single(
+                                registry,
+                                call,
+                                hooks_shared,
+                                compaction_level,
+                                toon_enabled,
+                                update_emitter,
+                            )
+                            .await;
+                            // Merge skill hooks after a successful sequential execution.
+                            if !block_is_error(&execution.block) {
+                                maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
+                            }
+                            results.push(execution.block);
+                            modifiers.push(execution.modifier);
+                            follow_up_blocks.extend(execution.follow_up_blocks);
                         }
-                        // Merge skill hooks after a successful sequential execution.
-                        if !block_is_error(&block) {
-                            maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
-                        }
-                        results.push(block);
-                        modifiers.push(modifier);
-                        follow_up_blocks.extend(blocks);
                     }
                 }
             }
@@ -147,7 +203,8 @@ async fn execute_single(
     hooks: Option<&HookEngine>,
     compaction_level: bbrs_compact::CompactLevel,
     toon_enabled: bool,
-) -> (ContentBlock, Option<ContextModifier>, Vec<ContentBlock>) {
+    update_emitter: Option<&ToolUpdateEmitter>,
+) -> SingleToolExecution {
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
         unreachable!("execute_single called with non-ToolUse block")
     };
@@ -159,21 +216,27 @@ async fn execute_single(
     if let Some(hook_engine) = hooks
         && let Err(e) = hook_engine.run_pre_tool_use(name, input).await
     {
-        return (
-            ContentBlock::ToolResult {
+        return SingleToolExecution {
+            block: ContentBlock::ToolResult {
                 tool_use_id: id.clone(),
                 content: format!("Blocked by hook: {}", e),
                 is_error: true,
             },
-            None,
-            Vec::new(),
-        );
+            modifier: None,
+            follow_up_blocks: Vec::new(),
+            presentations: Vec::new(),
+        };
     }
 
-    let (result, modifier, follow_up_blocks) = match registry.get(name) {
+    let (result, modifier, follow_up_blocks, presentations) = match registry.get(name) {
         Some(tool) => {
             let max_size = tool.max_result_size();
-            let execution = tool.execute_with_follow_up(input.clone()).await;
+            let on_update = update_emitter.cloned().map(|emitter| {
+                let call_id = id.clone();
+                let tool_name = name.clone();
+                Arc::new(move |text: &str| emitter(&call_id, &tool_name, text)) as bbrs_tools::ToolUpdateCallback
+            });
+            let execution = tool.execute_with_update(input.clone(), on_update).await;
             let r = execution.result;
             let modifier = if r.is_error {
                 None
@@ -184,6 +247,11 @@ async fn execute_single(
                 Vec::new()
             } else {
                 execution.follow_up_blocks
+            };
+            let presentations = if r.is_error {
+                Vec::new()
+            } else {
+                execution.presentations
             };
             let error_content = if r.is_error && tool.is_deferred() {
                 maybe_append_deferred_hint(&r.content, tool.input_schema(), input)
@@ -204,6 +272,7 @@ async fn execute_single(
                 },
                 modifier,
                 follow_up_blocks,
+                presentations,
             )
         }
         None => (
@@ -212,6 +281,7 @@ async fn execute_single(
                 is_error: true,
             },
             None,
+            Vec::new(),
             Vec::new(),
         ),
     };
@@ -227,15 +297,16 @@ async fn execute_single(
     let duration_ms = start.elapsed().as_millis() as u64;
     tracing::info!(target: "bbrs_agent", duration_ms, success = !result.is_error, "tool execution completed");
 
-    (
-        ContentBlock::ToolResult {
+    SingleToolExecution {
+        block: ContentBlock::ToolResult {
             tool_use_id: id.clone(),
             content: result.content,
             is_error: result.is_error,
         },
         modifier,
         follow_up_blocks,
-    )
+        presentations,
+    }
 }
 
 /// Execute tool calls with JSON stream protocol approval flow
@@ -251,10 +322,23 @@ pub async fn execute_tool_calls_with_approval(
     mut hooks: Option<&mut HookEngine>,
     compaction_level: bbrs_compact::CompactLevel,
     toon_enabled: bool,
+    mut control_handler: Option<&mut ToolControlHandler<'_>>,
 ) -> Result<ToolCallOutcome, ExecutionControl> {
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
     let mut follow_up_blocks = Vec::new();
+    let update_emitter: ToolUpdateEmitter = {
+        let writer = Arc::clone(writer);
+        let msg_id = msg_id.to_string();
+        Arc::new(move |call_id, tool_name, text| {
+            let _ = writer.emit(&ProtocolEvent::ToolOutputDelta {
+                msg_id: msg_id.clone(),
+                call_id: call_id.to_string(),
+                tool_name: tool_name.to_string(),
+                text: text.to_string(),
+            });
+        })
+    };
 
     for call in tool_calls {
         let ContentBlock::ToolUse { id, name, input, .. } = call else {
@@ -264,6 +348,20 @@ pub async fn execute_tool_calls_with_approval(
         let tool = registry.get(name);
         let category = tool.map(|t| t.category()).unwrap_or(ToolCategory::Exec);
         let description = tool.map(|t| t.describe(input)).unwrap_or_default();
+
+        if let Some(handler) = control_handler.as_deref_mut()
+            && let Some(result) = handler(call)
+        {
+            let _ = writer.emit(&ProtocolEvent::ToolRunning {
+                msg_id: msg_id.to_string(),
+                call_id: id.clone(),
+                tool_name: name.clone(),
+            });
+            emit_protocol_result(writer, msg_id, id, name, result.clone(), None);
+            results.push(control_result_block(call, result));
+            modifiers.push(None);
+            continue;
+        }
 
         // Check if approval is needed
         let needs_approval = !auto_approve
@@ -315,41 +413,55 @@ pub async fn execute_tool_calls_with_approval(
         });
 
         // Execute the tool (reborrow as shared for execute_single, then reclaim mut for merge).
-        let result;
-        let modifier;
-        let blocks;
+        let execution;
         {
             let hooks_shared: Option<&HookEngine> = hooks.as_deref();
-            (result, modifier, blocks) =
-                execute_single(registry, call, hooks_shared, compaction_level, toon_enabled).await;
+            execution = execute_single(
+                registry,
+                call,
+                hooks_shared,
+                compaction_level,
+                toon_enabled,
+                Some(&update_emitter),
+            )
+            .await;
         }
 
         // Emit tool_result event
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
-            let status = if *is_error {
-                ToolStatus::Error
-            } else {
-                ToolStatus::Success
-            };
-            let _ = writer.emit(&ProtocolEvent::ToolResult {
-                msg_id: msg_id.to_string(),
-                call_id: id.clone(),
-                tool_name: name.clone(),
-                status,
-                output: content.clone(),
-                output_type: OutputType::Text,
-                metadata: None,
-            });
+        let presentation = (!execution.presentations.is_empty()).then(|| ToolPresentation {
+            changes: execution
+                .presentations
+                .into_iter()
+                .flat_map(|presentation| presentation.changes)
+                .collect(),
+        });
+        if let ContentBlock::ToolResult {
+            content,
+            is_error,
+            tool_use_id,
+        } = &execution.block
+        {
+            emit_protocol_result(
+                writer,
+                msg_id,
+                tool_use_id,
+                name,
+                ToolResult {
+                    content: content.clone(),
+                    is_error: *is_error,
+                },
+                presentation,
+            );
         }
 
         // Merge skill hooks after a successful execution.
-        if !block_is_error(&result) {
+        if !block_is_error(&execution.block) {
             maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
         }
 
-        results.push(result);
-        modifiers.push(modifier);
-        follow_up_blocks.extend(blocks);
+        results.push(execution.block);
+        modifiers.push(execution.modifier);
+        follow_up_blocks.extend(execution.follow_up_blocks);
     }
 
     Ok(ToolCallOutcome {
@@ -384,6 +496,47 @@ fn maybe_merge_skill_hooks(registry: &ToolRegistry, call: &ContentBlock, hooks: 
 /// Returns true when a ContentBlock::ToolResult has is_error=true.
 fn block_is_error(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::ToolResult { is_error: true, .. })
+}
+
+fn control_result_block(call: &ContentBlock, result: ToolResult) -> ContentBlock {
+    let ContentBlock::ToolUse { id, .. } = call else {
+        unreachable!("control handler called with non-ToolUse block");
+    };
+    ContentBlock::ToolResult {
+        tool_use_id: id.clone(),
+        content: result.content,
+        is_error: result.is_error,
+    }
+}
+
+fn emit_protocol_result(
+    writer: &Arc<dyn ProtocolEmitter>,
+    msg_id: &str,
+    call_id: &str,
+    tool_name: &str,
+    result: ToolResult,
+    presentation: Option<ToolPresentation>,
+) {
+    let status = if result.is_error {
+        ToolStatus::Error
+    } else {
+        ToolStatus::Success
+    };
+    let output_type = if presentation.is_some() {
+        OutputType::Diff
+    } else {
+        OutputType::Text
+    };
+    let _ = writer.emit(&ProtocolEvent::ToolResult {
+        msg_id: msg_id.to_string(),
+        call_id: call_id.to_string(),
+        tool_name: tool_name.to_string(),
+        status,
+        output: result.content,
+        output_type,
+        metadata: None,
+        presentation,
+    });
 }
 
 /// When a deferred tool fails AND the input is missing required fields from

@@ -7,6 +7,12 @@ import { render } from "ink";
 import packageMetadata from "../package.json";
 import { resolveBbrsBinary } from "./bbrs/binary";
 import { App } from "./ui/App";
+import {
+  ENTER_ALT_SCREEN,
+  EXIT_ALT_SCREEN,
+  MOUSE_DISABLE_SEQUENCE,
+  MOUSE_ENABLE_SEQUENCE,
+} from "./ui/mouse";
 
 type GlobalOptions = {
   approvalMode?: "autoEdit" | "yolo" | "default";
@@ -51,6 +57,10 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
       const bbrsArgs = options.profile
         ? [...program.args, "--profile", options.profile]
         : program.args;
+      const interactive = Boolean(process.stdout.isTTY);
+      if (interactive) {
+        process.stdout.write(ENTER_ALT_SCREEN + MOUSE_ENABLE_SEQUENCE);
+      }
       const element = React.createElement(App, {
         cwd,
         approvalMode: options.approvalMode,
@@ -62,7 +72,18 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
       const instance = render(element, {
         exitOnCtrlC: false,
       });
-      await instance.waitUntilExit();
+      const restoreTerminal = () => {
+        if (interactive) {
+          process.stdout.write(MOUSE_DISABLE_SEQUENCE + EXIT_ALT_SCREEN);
+        }
+      };
+      process.once("exit", restoreTerminal);
+      try {
+        await instance.waitUntilExit();
+      } finally {
+        process.off("exit", restoreTerminal);
+        restoreTerminal();
+      }
     });
 
   program.showHelpAfterError("(add -h for help)");

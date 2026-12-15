@@ -3,6 +3,11 @@ import { Box, Text } from "ink";
 import type { ApprovalMode } from "../../config";
 import type { MCPServerState } from "../../mcp/client";
 import { getCurrentTheme } from "../theme";
+import {
+  formatTokenCount,
+  hasTokenUsage,
+  type SessionTokenUsage,
+} from "../tokenUsage";
 
 // MCP status indicator component
 interface MCPStatusProps {
@@ -49,20 +54,12 @@ function MCPStatus({ mcp }: MCPStatusProps) {
   );
 }
 
-// Token usage color thresholds (percentage of 128K context window)
-const TOKEN_COLOR_THRESHOLDS = {
-  WARNING: 102000, // 80% of 128K
-  ERROR: 115000, // 90% of 128K
-} as const;
-
 export interface HelpBarProps {
   message?: string; // current message to show
   approvalMode?: ApprovalMode; // current approval mode
   helpMode?: boolean;
   mcp?: MCPServerState[]; // MCP servers state
-  tokenUsage?: {
-    total_tokens: number;
-  };
+  tokenUsage?: SessionTokenUsage;
 }
 
 const getStatusMessage = (approvalMode?: ApprovalMode) => {
@@ -90,28 +87,21 @@ export function HelpBar({
     <MCPStatus mcp={mcp} />
   );
 
-  // Format token display
-  const formatTokenDisplay = (tokens: number): string => {
-    if (tokens < 1000) return `${tokens}`;
-    return `${Math.round(tokens / 1000)}K`;
-  };
-
-  const getTokenColor = (tokens: number): string | undefined => {
-    if (tokens < TOKEN_COLOR_THRESHOLDS.WARNING) return undefined; // < 80% - green
-    if (tokens < TOKEN_COLOR_THRESHOLDS.ERROR) return getCurrentTheme().warning; // 80-90% - yellow
-    return getCurrentTheme().error; // > 90% - red
-  };
-
-  const tokenDisplay = tokenUsage
-    ? `${formatTokenDisplay(tokenUsage.total_tokens)}/128K`
-    : null;
+  // Context occupancy is model-dependent; without a protocol-supplied context
+  // window we show absolute token counts instead of a hardcoded percentage.
+  const tokenDisplay =
+    tokenUsage && hasTokenUsage(tokenUsage)
+      ? `tokens ${formatTokenCount(tokenUsage.totalTokens)} (in ${formatTokenCount(tokenUsage.inputTokens)} · out ${formatTokenCount(tokenUsage.outputTokens)})`
+      : null;
 
   // Detailed help items in two columns
   const detailedHelpItems = [
     ["@ for file paths", "/ for commands"],
     ["shift + tab to cycle approve mode", "ctrl + c twice to exit"],
     ["option + enter for line break", "double tap esc to clear input"],
-    ["ctrl + e to open external editor", ""],
+    ["ctrl + e to open external editor", "ctrl + o to expand/collapse tools"],
+    ["click a tool group or row to toggle", "ctrl + f to browse folds"],
+    ["pgup/pgdn or wheel to scroll", "scrolling to the bottom follows output"],
   ];
 
   return (
@@ -134,6 +124,16 @@ export function HelpBar({
               </Box>
             </Box>
           ))}
+          {tokenUsage && hasTokenUsage(tokenUsage) ? (
+            <Text dimColor>
+              session tokens  total {formatTokenCount(tokenUsage.totalTokens)} · in{" "}
+              {formatTokenCount(tokenUsage.inputTokens)} · out{" "}
+              {formatTokenCount(tokenUsage.outputTokens)} · cache read{" "}
+              {formatTokenCount(tokenUsage.cacheReadTokens)} / w{" "}
+              {formatTokenCount(tokenUsage.cacheWriteTokens)} · {tokenUsage.turns}{" "}
+              {tokenUsage.turns === 1 ? "turn" : "turns"}
+            </Text>
+          ) : null}
         </Box>
       ) : (
         <>
@@ -159,10 +159,7 @@ export function HelpBar({
               <Box flexDirection="row" alignItems="center" gap={2}>
                 {rightContent}
                 {tokenDisplay && (
-                  <Text
-                    dimColor
-                    color={getTokenColor(tokenUsage!.total_tokens)}
-                  >
+                  <Text dimColor>
                     {tokenDisplay}
                   </Text>
                 )}

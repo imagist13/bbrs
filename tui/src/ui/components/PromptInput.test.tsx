@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render } from "ink-testing-library";
 import { PromptInput } from "./PromptInput";
 import { AppActions, AppState } from "../hooks/useAppState";
+import { EMPTY_TOKEN_USAGE } from "../tokenUsage";
 
 // Mock AppState and AppActions for testing
 const mockAppState: AppState = {
@@ -10,11 +11,7 @@ const mockAppState: AppState = {
   messages: [],
   toolCalls: [],
   currentApprovalMode: "default" as const,
-  tokenUsage: {
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    total_tokens: 0,
-  },
+  tokenUsage: EMPTY_TOKEN_USAGE,
   clearNum: 0,
   mcp: [],
 };
@@ -35,6 +32,7 @@ const mockAppActions: AppActions = {
   completeCommandCall: vi.fn(),
   clearSession: vi.fn(),
   updateTokenUsage: vi.fn(),
+  addCompactionNotice: vi.fn(),
   updateMCPServer: vi.fn(),
 };
 
@@ -271,6 +269,27 @@ describe("PromptInput - Comprehensive Tests", () => {
 
       // Should handle special characters and display them
       expect(lastFrame()).toContain("Hello! @#$%^&*()");
+    });
+
+    it("ignores terminal mouse reports instead of inserting them into the prompt", async () => {
+      const { stdin, lastFrame } = render(
+        <PromptInput
+          onSubmit={vi.fn()}
+          onExit={mockOnExit}
+          cwd={process.cwd()}
+          onCycleApprovalMode={() => {}}
+          state={mockAppState}
+          actions={mockAppActions}
+          onExecuteCommand={mockOnExecuteCommand}
+        />,
+      );
+
+      stdin.write("ok");
+      stdin.write("\x1b[<0;12;5M");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(lastFrame()).toContain("ok");
+      expect(lastFrame()).not.toContain("0;12;5");
     });
   });
 });

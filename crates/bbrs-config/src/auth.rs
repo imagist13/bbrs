@@ -69,9 +69,7 @@ fn default_token_url() -> String {
 }
 
 fn default_client_id() -> String {
-    // Upstream-registered OAuth client id. Keep "aionrs" even after the bbrs
-    // rebrand: Claude.ai device login validates this value server-side.
-    "aionrs".to_string()
+    "bbrs".to_string()
 }
 
 pub struct OAuthManager {

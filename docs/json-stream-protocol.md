@@ -170,9 +170,10 @@ Tool execution completed.
 |-------|------|-------------|
 | `status` | string | `"success"` or `"error"` |
 | `output` | string | Tool output (truncated if exceeds limit) |
-| `output_type` | string | `"text"` (default), `"diff"` (for Edit tool), `"image"` (base64) |
+| `output_type` | string | `"text"` (default), `"diff"` (structured file changes), `"image"` (base64) |
+| `presentation` | object | Optional structured display data; omitted for text-only results |
 
-**Special output for Edit tool** (`output_type: "diff"`):
+**Structured file changes** (`output_type: "diff"`):
 
 ```json
 {
@@ -181,13 +182,47 @@ Tool execution completed.
   "call_id": "tool-call-002",
   "tool_name": "Edit",
   "status": "success",
-  "output": "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,3 @@\n-old line\n+new line",
+  "output": "Edited src/main.rs: replaced 1 occurrence(s)",
   "output_type": "diff",
-  "metadata": {
-    "file_path": "/src/main.rs"
+  "presentation": {
+    "changes": [
+      {
+        "path": "src/main.rs",
+        "kind": "modified",
+        "additions": 1,
+        "deletions": 1,
+        "truncated": false,
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              {
+                "kind": "addition",
+                "old_line": null,
+                "new_line": 1,
+                "content": "new line",
+                "content_truncated": false
+              }
+            ]
+          }
+        ]
+      }
+    ]
   }
 }
 ```
+
+`output` remains the model-facing summary for backward compatibility. Clients
+that support presentations render `presentation`; older clients can ignore it.
+Each hunk contains only context near changes and explicit line numbers, so the
+client does not need the whole file or its own diff algorithm. Change counts
+describe the complete edit. The preview is bounded to 4,000 lines and roughly
+256 KiB; `truncated` and per-line `content_truncated` tell the client to show a
+"preview truncated" affordance rather than presenting a partial change as
+complete.
 
 ### 1.8 `tool_cancelled`
 

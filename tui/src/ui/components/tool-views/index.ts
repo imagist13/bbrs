@@ -179,11 +179,13 @@ export function getToolCallTitle(
 export function getToolResultView(
   toolName: string,
   cwd: string,
-): ((toolCall: ToolCall, cwd: string) => React.ReactNode) | undefined {
+): ((toolCall: ToolCall, cwd: string, expanded: boolean) => React.ReactNode) | undefined {
   if (BBRs_TOOL_NAMES.has(toolName)) {
-    return (toolCall) =>
+    return (toolCall, cwd, expanded) =>
       React.createElement(BbrsResultView, {
         result: toolCall.result as Record<string, unknown>,
+        cwd,
+        expanded,
       });
   }
 
@@ -204,11 +206,12 @@ export function getToolResultView(
           result: toolCall.result as FileReadSuccess,
         });
     case "fileEdit":
-      return (toolCall) =>
+      return (toolCall, _cwd, expanded) =>
         React.createElement(FileEditResultView, {
           result: toolCall.result as FileEditSuccess,
           cwd,
           toolCall,
+          expanded,
         });
     case "listFiles":
       return (toolCall) =>

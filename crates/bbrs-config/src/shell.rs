@@ -46,7 +46,7 @@ impl ResolvedShell {
                 vec![if login { "-lc" } else { "-c" }.to_string(), command.to_string()]
             }
             ShellKind::PowerShell => {
-                let command = prefix_powershell_script_with_utf8(command);
+                let command = wrap_powershell_script(command);
                 let mut args = Vec::new();
                 if !login {
                     args.push("-NoProfile".to_string());
@@ -159,7 +159,21 @@ pub fn detect_shell_kind(path: impl AsRef<Path>) -> Option<ShellKind> {
 pub fn shell_command_builder(shell: &ResolvedShell, command_str: &str, login: bool) -> Command {
     let mut cmd = Command::new(&shell.path);
     cmd.args(shell.derive_exec_args(command_str, login));
+    apply_cross_platform_child_environment(&mut cmd);
     cmd
+}
+
+fn apply_cross_platform_child_environment(command: &mut Command) {
+    // Windows console encoding is not inherited by piped Python processes.
+    // Default to UTF-8 for captured output while preserving an explicit user
+    // setting. Callers can still override this through Command::env.
+    #[cfg(windows)]
+    if std::env::var_os("PYTHONIOENCODING").is_none() {
+        command.env("PYTHONIOENCODING", "utf-8");
+    }
+
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 pub async fn shell_command(command_str: &str) -> std::io::Result<Output> {
@@ -274,8 +288,18 @@ fn user_shell_path() -> Option<PathBuf> {
     None
 }
 
-fn prefix_powershell_script_with_utf8(command: &str) -> String {
-    format!("try {{ [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 }} catch {{}}\n{command}")
+fn wrap_powershell_script(command: &str) -> String {
+    format!(
+        "$ErrorActionPreference = 'Continue'\n\
+         try {{ [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 }} catch {{}}\n\
+         {command}\n\
+         $__bbrs_command_succeeded = $?\n\
+         $__bbrs_native_exit = $LASTEXITCODE\n\
+         if ($__bbrs_command_succeeded) {{ exit 0 }}\n\
+         if ($null -ne $__bbrs_native_exit -and $__bbrs_native_exit -ne 0) {{ exit $__bbrs_native_exit }}\n\
+         if ($Error.Count -gt 0 -and $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') {{ exit 0 }}\n\
+         exit 1"
+    )
 }
 
 #[cfg(test)]

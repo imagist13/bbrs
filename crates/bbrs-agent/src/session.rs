@@ -74,6 +74,10 @@ impl SessionManager {
         }
     }
 
+    pub(crate) fn frame_log_path(&self, session_id: &str) -> PathBuf {
+        self.session_dir(session_id).join("frames.jsonl")
+    }
+
     /// Create a new session, return it
     pub fn create(&self, provider: &str, model: &str, cwd: &str, session_id: Option<&str>) -> anyhow::Result<Session> {
         let id = if let Some(custom_id) = session_id {

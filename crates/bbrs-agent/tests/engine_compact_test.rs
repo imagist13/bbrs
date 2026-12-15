@@ -1,7 +1,7 @@
 //! Black-box integration tests for engine compaction integration (TC-2.6-*).
 //!
 //! These tests exercise the full `AgentEngine::run()` loop and verify
-//! that the compaction pipeline (microcompact → autocompact → emergency)
+//! that the compaction pipeline (autocompact → microcompact fallback → emergency)
 //! is correctly wired into the agentic loop.
 
 mod common;
@@ -397,15 +397,14 @@ async fn tc_2_6_07_input_tokens_tracked() {
     assert_eq!(result.usage.input_tokens, 110_000);
 }
 
-// ── TC-2.6-02: Execution order — micro before auto ────────────────────────
+// ── TC-2.6-02: Autocompact receives results before microcompaction ────────
 
 #[tokio::test]
-async fn tc_2_6_02_micro_before_auto_execution_order() {
+async fn tc_2_6_02_autocompact_runs_before_destructive_microcompact() {
     // Build a scenario where both microcompact and autocompact trigger
-    // in the same compaction cycle.  A custom provider captures the
-    // messages sent to the autocompact LLM call so we can verify that
-    // microcompact already cleared old tool results before autocompact
-    // was invoked.
+    // in the same compaction cycle. The summarizer must see the original
+    // tool results; clearing them first would remove facts the summary is
+    // supposed to preserve.
 
     let captured: Arc<Mutex<Option<Vec<bbrs_types::message::Message>>>> = Arc::new(Mutex::new(None));
     let capture_ref = captured.clone();
@@ -525,9 +524,7 @@ async fn tc_2_6_02_micro_before_auto_execution_order() {
 
     assert_eq!(result.text, "Done after compact");
 
-    // Verify: the messages that autocompact received should contain
-    // tool results cleared by microcompact (proving micro ran first
-    // within the SAME compaction cycle).
+    // Every tool result must reach the summarizer intact.
     let msgs = captured.lock().unwrap();
     let msgs = msgs.as_ref().expect("autocompact should have been called");
 
@@ -543,22 +540,31 @@ async fn tc_2_6_02_micro_before_auto_execution_order() {
         })
         .count();
 
-    // 7 tool results total, keep_recent=3 → 4 cleared by micro
-    // before auto received the messages.
     assert_eq!(
-        cleared_count, 4,
-        "microcompact should have cleared 4 tool results before autocompact ran"
+        cleared_count, 0,
+        "autocompact must receive original tool results before microcompaction"
     );
+    let preserved_results = msgs
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter(|block| {
+            matches!(
+                block,
+                bbrs_types::message::ContentBlock::ToolResult { content, .. }
+                    if content == "tool output data"
+            )
+        })
+        .count();
+    assert_eq!(preserved_results, 7);
 }
 
 // ── TC-2.6-E2E-02: Microcompact + autocompact cooperative scenario ────────
 
 #[tokio::test]
 async fn tc_2_6_e2e_02_micro_and_auto_cooperative() {
-    // Verify that microcompact and autocompact cooperate in the same
-    // compaction cycle.  Microcompact frees some tokens from old tool
-    // results, and autocompact still fires because the context estimate
-    // (which is not reduced by micro) remains above threshold.
+    // Verify that autocompact wins when both strategies are eligible in the
+    // same cycle. Microcompact must not run against the already summarized
+    // conversation and discard details retained by the summary.
 
     let compact_call_count: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
     let counter_ref = compact_call_count.clone();
@@ -673,12 +679,11 @@ async fn tc_2_6_e2e_02_micro_and_auto_cooperative() {
 
     assert_eq!(result.text, "After cooperative compact");
 
-    // Autocompact was called exactly once (micro freed tokens but
-    // did not reduce context_tokens, so auto still fired).
+    // Autocompact replaced the conversation, so microcompact must not run.
     let calls = *compact_call_count.lock().unwrap();
     assert_eq!(
         calls, 1,
-        "autocompact should fire exactly once despite microcompact running first"
+        "autocompact should fire exactly once and supersede microcompact"
     );
 
     // Total turns: 7 tool-use + 1 post-compact text = 8 engine turns,

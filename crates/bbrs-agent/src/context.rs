@@ -68,7 +68,7 @@ impl Default for SystemPromptCache {
 /// restricted agents it only names tools authorized by the runtime policy.
 fn tool_usage_guidance(tool_policy: &ToolPolicy) -> String {
     if matches!(tool_policy, ToolPolicy::Unrestricted) {
-        return "\
+        let mut guidance = "\
 # Using your tools
  - Do NOT use ExecCommand when a dedicated tool is available. Using dedicated tools \
 allows the user to better understand and review your work:
@@ -86,6 +86,9 @@ the diff, which is easier to review.
  - Some tools are deferred — only their names are visible. Before calling \
 a deferred tool, use ToolSearch to load its full schema first."
             .to_string();
+        guidance.push_str("\n\n");
+        guidance.push_str(EVIDENCE_BASED_EXECUTION_GUIDANCE);
+        return guidance;
     }
 
     let mut guidance = vec!["# Using your tools".to_string()];
@@ -126,8 +129,22 @@ a deferred tool, use ToolSearch to load its full schema first."
         );
     }
 
+    guidance.push(String::new());
+    guidance.push(EVIDENCE_BASED_EXECUTION_GUIDANCE.to_string());
     guidance.join("\n")
 }
+
+const EVIDENCE_BASED_EXECUTION_GUIDANCE: &str = "\
+# Evidence-based execution
+ - Reuse successful reads and searches when they contain the facts you need. Repeat an identical \
+inspection only after the relevant file or state changed, or when you can name the specific missing fact.
+ - When evidence does not distinguish competing explanations, do not keep stacking hypotheses. Run a \
+check that separates them, or state the concrete blocker.
+ - For a change, verify the boundary the user depends on. A source edit or successful compile, lint, \
+typecheck, or unit test does not by itself prove that a UI is visible, a runtime setting took effect, \
+or data was persisted.
+ - In the final response, distinguish observed results from anything that remains unverified. Do not \
+describe a requested outcome as complete based only on files changed or static checks.";
 
 /// Build the system prompt from config and environment.
 ///

@@ -13,7 +13,7 @@ mod tests {
 
     #[test]
     fn above_threshold_triggers() {
-        // threshold = 200k - 20k - 13k = 167k
+        // available = 200k - 20k - 13k = 167k; yellow = 70% = 116.9k
         let config = default_config();
         assert!(should_autocompact(170_000, &config));
     }
@@ -21,13 +21,13 @@ mod tests {
     #[test]
     fn below_threshold_does_not_trigger() {
         let config = default_config();
-        assert!(!should_autocompact(160_000, &config));
+        assert!(!should_autocompact(116_000, &config));
     }
 
     #[test]
     fn at_exact_threshold_triggers() {
         let config = default_config();
-        assert!(should_autocompact(167_000, &config));
+        assert!(should_autocompact(116_900, &config));
     }
 
     #[test]
@@ -47,9 +47,9 @@ mod tests {
             autocompact_buffer: 5_000,
             ..default_config()
         };
-        // threshold = 100k - 10k - 5k = 85k
-        assert!(!should_autocompact(80_000, &config));
-        assert!(should_autocompact(85_000, &config));
+        // safety = 8k; available = 82k; yellow = 57.4k
+        assert!(!should_autocompact(57_000, &config));
+        assert!(should_autocompact(57_400, &config));
         assert!(should_autocompact(90_000, &config));
     }
 
@@ -101,9 +101,9 @@ mod tests {
             autocompact_threshold_pct: None,
             ..default_config()
         };
-        // Same as default: threshold = 200k - 20k - 13k = 167k
-        assert!(!should_autocompact(166_999, &config));
-        assert!(should_autocompact(167_000, &config));
+        // Same as default: available = 167k; yellow = 116.9k
+        assert!(!should_autocompact(116_899, &config));
+        assert!(should_autocompact(116_900, &config));
     }
 
     // ── truncate_for_retry ──────────────────────────────────────────────

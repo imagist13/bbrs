@@ -9,6 +9,7 @@ import { FileSelector } from "./FileSelector";
 import { CommandPalette } from "./CommandPalette";
 import { HelpBar } from "./HelpBar";
 import { openExternalEditor } from "../utils/externalEditor";
+import { isMouseSequence } from "../mouse";
 import type { AppState, AppActions } from "../hooks/useAppState";
 import { ALL_COMMANDS, CommandName, COMMANDS_BY_NAME } from "../commands";
 import { calculateMentionContext } from "../../mentions/context";
@@ -60,6 +61,8 @@ export interface PromptInputProps {
   state: AppState;
   actions: AppActions;
   onExecuteCommand: (command: CommandName) => Promise<void>;
+  /** When false, keyboard input is handled by another mode (e.g. fold navigation). */
+  inputActive?: boolean;
 }
 
 export function PromptInput({
@@ -72,6 +75,7 @@ export function PromptInput({
   state,
   actions,
   onExecuteCommand,
+  inputActive = true,
 }: PromptInputProps) {
   const [mentionMode, setMentionMode] = useState<boolean>(false);
   const [selectedMentionFileIndex, setSelectedMentionFileIndex] =
@@ -205,10 +209,10 @@ export function PromptInput({
   }, [updateRefsAndRerender, mentionMode]);
 
   // Use double key press hook for ESC key
-  useDoubleKeyPress((_, key) => key.escape, {
+  useDoubleKeyPress((input, key) => !isMouseSequence(input) && key.escape, {
     windowMs: 500,
     onDoublePress: handleClearInput,
-    enabled: !isAgentExecuting, // Only enable double ESC when agent is not executing
+    enabled: inputActive && !isAgentExecuting, // Only enable double ESC when agent is not executing
   });
 
   // Handle double Ctrl+C to exit
@@ -231,6 +235,7 @@ export function PromptInput({
       // Exit on double Ctrl+C
       onExit();
     },
+    enabled: inputActive,
   });
 
   // @mention context calculation using refs
@@ -392,6 +397,11 @@ export function PromptInput({
    */
   useInput(
     (input, key) => {
+      // Terminal mouse reports arrive through the same input stream as
+      // keystrokes; never let a click mutate the prompt buffer.
+      if (isMouseSequence(input)) {
+        return;
+      }
       // Handle command palette navigation when active
       if (shouldShowCommandPalette) {
         if (key.upArrow) {
@@ -444,7 +454,7 @@ export function PromptInput({
       // Handle text input, navigation, and submission
       processInput(input, key);
     },
-    { isActive: true },
+    { isActive: inputActive },
   );
 
   /**
@@ -456,6 +466,10 @@ export function PromptInput({
       // Use refs for rapid accumulation during paste
       const currentValue = valueRef.current;
       const currentCursor = cursorRef.current;
+
+      if (key.pageUp || key.pageDown) {
+        return;
+      }
 
       // Handle special keys
       if (key.meta && key.return) {

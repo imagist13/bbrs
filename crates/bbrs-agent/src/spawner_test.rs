@@ -15,7 +15,16 @@ mod phase7_tests {
     #[test]
     fn tc_7_40_build_tool_registry_unrestricted_registers_all() {
         let registry = build_tool_registry(&ToolPolicy::Unrestricted, &std::env::temp_dir(), &[]);
-        for name in &["Read", "Write", "Edit", "ExecCommand", "Grep", "Glob"] {
+        for name in &[
+            "Read",
+            "Write",
+            "Edit",
+            "ExecCommand",
+            "ExecOutput",
+            "ExecStop",
+            "Grep",
+            "Glob",
+        ] {
             assert!(registry.get(name).is_some(), "tool '{name}' should be registered");
         }
     }
@@ -25,6 +34,8 @@ mod phase7_tests {
         let policy = ToolPolicy::allow_only(["ExecCommand", "Read"]);
         let registry = build_tool_registry(&policy, &std::env::temp_dir(), &[]);
         assert!(registry.get("ExecCommand").is_some());
+        assert!(registry.get("ExecOutput").is_some());
+        assert!(registry.get("ExecStop").is_some());
         assert!(registry.get("Read").is_some());
         assert!(registry.get("Write").is_none());
     }

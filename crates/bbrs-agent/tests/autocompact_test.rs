@@ -108,7 +108,7 @@ fn default_config() -> CompactConfig {
 
 #[test]
 fn tc_2_4_01_above_threshold_triggers() {
-    // effective_window = 200k - 20k = 180k, threshold = 180k - 13k = 167k
+    // available = 167k; yellow = 70% = 116.9k
     assert!(should_autocompact(170_000, &default_config()));
 }
 
@@ -116,14 +116,14 @@ fn tc_2_4_01_above_threshold_triggers() {
 
 #[test]
 fn tc_2_4_02_below_threshold_does_not_trigger() {
-    assert!(!should_autocompact(160_000, &default_config()));
+    assert!(!should_autocompact(116_000, &default_config()));
 }
 
 // ── TC-2.4-03: Exact threshold triggers ─────────────────────────────────────
 
 #[test]
 fn tc_2_4_03_at_exact_threshold_triggers() {
-    assert!(should_autocompact(167_000, &default_config()));
+    assert!(should_autocompact(116_900, &default_config()));
 }
 
 // ── TC-2.4-04: Circuit breaker initial state ────────────────────────────────

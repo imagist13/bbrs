@@ -12,6 +12,7 @@ use bbrs_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
 use bbrs_types::message::{ContentBlock, Message, Role, TokenUsage};
 use tokio::sync::mpsc;
 
+use super::pressure::soft_threshold;
 use super::prompt::{
     COMPACT_MAX_OUTPUT_TOKENS, COMPACT_SYSTEM_PROMPT, build_compact_prompt, build_summary_content,
     format_compact_summary,
@@ -36,6 +37,8 @@ pub struct CompactResult {
     pub messages_summarized: usize,
     /// Best-known context token count before compaction.
     pub pre_compact_tokens: u64,
+    /// Formatted summary retained as model context and as a Summary frame.
+    pub summary_text: String,
 }
 
 /// Errors specific to autocompact.
@@ -66,8 +69,7 @@ pub fn should_autocompact(context_tokens: u64, config: &CompactConfig) -> bool {
     let threshold = if let Some(pct) = config.autocompact_threshold_pct {
         config.context_window * pct as usize / 100
     } else {
-        let effective_window = config.context_window.saturating_sub(config.output_reserve);
-        effective_window.saturating_sub(config.autocompact_buffer)
+        soft_threshold(config) as usize
     };
     context_tokens as usize >= threshold
 }
@@ -188,6 +190,7 @@ pub async fn autocompact(
         messages: vec![boundary_msg, summary_msg],
         messages_summarized,
         pre_compact_tokens,
+        summary_text: formatted,
     })
 }
 

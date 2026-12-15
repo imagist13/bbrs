@@ -44,12 +44,12 @@ fn exec_command_description_references_dedicated_tools() {
 }
 
 #[test]
-fn exec_command_description_contains_timeout_info() {
+fn exec_command_description_prefers_foreground_and_allows_explicit_background() {
     let tool = ExecCommandTool::new(test_cwd());
     let desc = tool.description();
     assert!(
-        desc.contains("120") || desc.to_lowercase().contains("timeout"),
-        "ExecCommand description should mention timeout"
+        desc.contains("foreground") && desc.contains("background=true") && desc.contains("max_runtime_ms"),
+        "ExecCommand description should prefer foreground execution and document explicit background mode"
     );
 }
 
@@ -74,7 +74,10 @@ fn exec_command_schema_uses_cmd_and_optional_shell() {
 
     assert!(properties.contains_key("cmd"));
     assert!(properties.contains_key("shell"));
-    assert!(properties.contains_key("timeout"));
+    assert!(properties.contains_key("max_runtime_ms"));
+    assert!(properties.contains_key("background"));
+    assert!(!properties.contains_key("timeout"));
+    assert!(!properties.contains_key("wait_ms"));
     assert_eq!(schema["required"], serde_json::json!(["cmd"]));
     assert!(properties.get("command").is_none());
 }

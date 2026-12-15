@@ -224,10 +224,9 @@ mod tests {
             input: json!({}),
             extra: None,
         };
-        let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false).await;
-        assert!(follow_up_blocks.is_empty());
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let execution = execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false, None).await;
+        assert!(execution.follow_up_blocks.is_empty());
+        if let ContentBlock::ToolResult { content, is_error, .. } = &execution.block {
             assert!(is_error);
             assert!(content.contains("Missing or invalid 'tasks' array"));
             assert!(content.contains("ToolSearch"));
@@ -246,10 +245,9 @@ mod tests {
             input: json!({"tasks": "not_an_array"}),
             extra: None,
         };
-        let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false).await;
-        assert!(follow_up_blocks.is_empty());
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let execution = execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false, None).await;
+        assert!(execution.follow_up_blocks.is_empty());
+        if let ContentBlock::ToolResult { content, is_error, .. } = &execution.block {
             // Tool succeeds because input.get("tasks") is Some
             assert!(!is_error);
             assert!(!content.contains("ToolSearch"));
@@ -267,10 +265,9 @@ mod tests {
             input: json!({"tasks": [{"name": "t1", "prompt": "do x"}]}),
             extra: None,
         };
-        let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false).await;
-        assert!(follow_up_blocks.is_empty());
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let execution = execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false, None).await;
+        assert!(execution.follow_up_blocks.is_empty());
+        if let ContentBlock::ToolResult { content, is_error, .. } = &execution.block {
             assert!(!is_error);
             assert_eq!(content, "ok");
         } else {
@@ -287,15 +284,70 @@ mod tests {
             input: json!({}),
             extra: None,
         };
-        let (result, _, follow_up_blocks) =
-            execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false).await;
-        assert!(follow_up_blocks.is_empty());
-        if let ContentBlock::ToolResult { content, is_error, .. } = &result {
+        let execution = execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false, None).await;
+        assert!(execution.follow_up_blocks.is_empty());
+        if let ContentBlock::ToolResult { content, is_error, .. } = &execution.block {
             assert!(is_error);
             assert!(content.contains("Missing cmd"));
             assert!(!content.contains("ToolSearch"));
         } else {
             panic!("expected ToolResult");
         }
+    }
+
+    struct CaptureEmitter(std::sync::Mutex<Vec<serde_json::Value>>);
+
+    impl ProtocolEmitter for CaptureEmitter {
+        fn emit(&self, event: &ProtocolEvent) -> std::io::Result<()> {
+            let value = serde_json::to_value(event).map_err(|error| std::io::Error::other(error.to_string()))?;
+            self.0.lock().unwrap().push(value);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_write_emits_diff_presentation_alongside_text_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hello.py");
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(bbrs_tools::write::WriteTool::new(None)));
+        let call = ContentBlock::ToolUse {
+            id: "write_1".into(),
+            name: "Write".into(),
+            input: json!({
+                "file_path": path.to_str().unwrap(),
+                "content": "print('hello')\n"
+            }),
+            extra: None,
+        };
+        let approvals = Arc::new(ToolApprovalManager::new());
+        let captured = Arc::new(CaptureEmitter(std::sync::Mutex::new(Vec::new())));
+        let writer: Arc<dyn ProtocolEmitter> = captured.clone();
+
+        let outcome = execute_tool_calls_with_approval(
+            &registry,
+            &[call],
+            &approvals,
+            &writer,
+            "message_1",
+            true,
+            &[],
+            None,
+            bbrs_compact::CompactLevel::Off,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.results.len(), 1);
+        let events = captured.0.lock().unwrap();
+        let result = events.iter().find(|event| event["type"] == "tool_result").unwrap();
+        assert_eq!(result["output_type"], "diff");
+        assert!(result["output"].as_str().unwrap().starts_with("Created "));
+        assert_eq!(
+            result["presentation"]["changes"][0]["hunks"][0]["lines"][0]["content"],
+            "print('hello')"
+        );
     }
 }

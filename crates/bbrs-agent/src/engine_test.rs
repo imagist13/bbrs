@@ -67,6 +67,7 @@ mod tests_set_config {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -445,6 +446,7 @@ mod tests_phase6 {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -732,6 +734,7 @@ mod tests_compact {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -829,7 +832,14 @@ mod tests_compact {
             output.clone(),
         );
 
-        engine.abort_current_turn("Tool execution canceled by user");
+        let interrupted = engine.abort_current_turn("Tool execution canceled by user");
+        assert_eq!(
+            interrupted,
+            vec![
+                ("call_read".to_string(), "Read".to_string()),
+                ("call_bash".to_string(), "ExecCommand".to_string())
+            ]
+        );
 
         let last = engine.messages.last().expect("synthetic result message");
         assert_eq!(last.role, Role::User);
@@ -1137,6 +1147,7 @@ mod tests_compact {
         let config = CompactConfig {
             context_window: 200_000,
             emergency_buffer: 3_000,
+            enabled: false,
             ..Default::default()
         };
         let mut state = CompactState::new();
@@ -1158,7 +1169,10 @@ mod tests_compact {
 
     #[tokio::test]
     async fn emergency_silent_below_limit() {
-        let config = CompactConfig::default();
+        let config = CompactConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let mut state = CompactState::new();
         state.last_input_tokens = 190_000; // below 197k
 
@@ -1230,13 +1244,7 @@ mod tests_compact {
 
         let result = engine.run_compaction().await;
 
-        assert!(matches!(
-            result,
-            Err(super::AgentError::ContextTooLong {
-                input_tokens: 198_000,
-                limit: 197_000
-            })
-        ));
+        assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
         let cleared_count = engine
             .messages
             .iter()
@@ -1488,6 +1496,7 @@ mod tests_plan_mode {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -1710,6 +1719,7 @@ mod tests_handle_command {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -1999,9 +2009,9 @@ mod tests_handle_command {
     }
 
     #[tokio::test]
-    async fn run_treats_aion_files_marker_as_plain_text() {
+    async fn run_treats_bbrs_files_marker_as_plain_text() {
         let mut engine = make_engine_with_provider(Arc::new(SingleResponseProvider));
-        let input = "discuss [[AION_FILES]] and file.txt";
+        let input = "discuss [[BBRS_FILES]] and file.txt";
         let _ = engine.run(input, "msg-1").await;
 
         let user_msg = engine
@@ -2563,6 +2573,8 @@ mod tests_loop_helpers {
             tool_calls,
             stop_reason,
             usage: TokenUsage::default(),
+            output_deferred: false,
+            deferred_text: Vec::new(),
         }
     }
 
@@ -2737,6 +2749,7 @@ mod tests_tool_policy_enforcement {
             hooks: None,
             session_manager: None,
             current_session: None,
+            memory: crate::agent_memory::AgentMemory::in_memory(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,

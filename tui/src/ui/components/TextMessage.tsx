@@ -1,17 +1,26 @@
+import { memo } from "react";
 import { Box, Text } from "ink";
+import { APIUserAbortError } from "openai";
 
 import type { LLMMessage as LLMMessageType } from "../../sessions/types";
-import LLMMessage from "./LLMMessage";
 import { getCurrentTheme } from "../theme";
 import { useTerminalWidth } from "../hooks/useTerminalWidth";
-import { APIUserAbortError } from "openai";
+import LLMMessage from "./LLMMessage";
 
 export interface TextMessageProps {
   wrappedMessage: LLMMessageType;
   index: number;
 }
 
-export function TextMessage({ wrappedMessage, index }: TextMessageProps) {
+/**
+ * Conversation text (user prompts and assistant replies) is always rendered
+ * in full. Only tool activity is folded; hiding parts of an answer by default
+ * makes the transcript much harder to read.
+ */
+export const TextMessage = memo(function TextMessage({
+  wrappedMessage,
+  index,
+}: TextMessageProps) {
   const message = wrappedMessage.message;
   const isInterruptedByUser =
     wrappedMessage.status === "error" &&
@@ -19,24 +28,20 @@ export function TextMessage({ wrappedMessage, index }: TextMessageProps) {
   const isUserMessage = message.role === "user";
   const terminalWidth = useTerminalWidth();
 
-  // Skip non-text messages (tool messages are handled separately)
-  if (message.role === "tool") {
+  if (message.role === "tool" || !message.content) {
     return null;
   }
 
-  // Skip empty message
-  if (!message.content) {
-    return;
-  }
-
-  // Determine icon and color based on role
-  // Using ● instead of ⏺ for better terminal rendering compatibility
-  // ⏺ character caused alignment issues in some terminals due to inconsistent width rendering
+  const content =
+    typeof message.content === "string" ? message.content : "";
   const icon = isUserMessage ? ">" : "●";
-  let color: string | undefined = undefined;
-
-  if (wrappedMessage.status === "error") {
+  let color: string | undefined;
+  if (isUserMessage) {
+    color = getCurrentTheme().accent;
+  } else if (wrappedMessage.status === "error") {
     color = getCurrentTheme().error;
+  } else {
+    color = getCurrentTheme().brand;
   }
 
   return (
@@ -47,35 +52,22 @@ export function TextMessage({ wrappedMessage, index }: TextMessageProps) {
       width={terminalWidth - 4}
     >
       <Box flexDirection="row">
-        {/* Left column: prefix */}
         <Box marginRight={1}>
           <Text color={color}>{icon}</Text>
         </Box>
-
-        {/* Right column: content */}
         <Box flexDirection="column" flexGrow={1}>
           {isUserMessage ? (
-            <Text>
-              {typeof message.content === "string" ? message.content : ""}
-            </Text>
+            <Text>{content}</Text>
           ) : (
-            <LLMMessage
-              markdown={
-                typeof message.content === "string" ? message.content : ""
-              }
-            />
+            <LLMMessage markdown={content} />
           )}
           {isInterruptedByUser ? (
-            <Box>
-              <Text color={getCurrentTheme().error}>
-                ⎿{"  "}Interrupted by user
-              </Text>
-            </Box>
+            <Text color={getCurrentTheme().error}>
+              ⎿{"  "}Interrupted by user
+            </Text>
           ) : null}
-          {/* Note: "[Interrupted by User]" marker in content is handled by InkMarkdown.tsx 
-              This UI indicator shows the interruption status separately from the text marker */}
         </Box>
       </Box>
     </Box>
   );
-}
+});
