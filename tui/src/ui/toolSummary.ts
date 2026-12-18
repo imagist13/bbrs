@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import type { ToolCall } from "../tools/runner.types";
+import type { ToolCall } from "./types";
 
 function firstLine(text: string): string {
   const line =

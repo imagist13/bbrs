@@ -40,7 +40,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_returns_structured_presentation_without_changing_text_result() {
+    async fn write_returns_model_diff_and_structured_presentation() {
         let dir = tempdir().unwrap();
         let file_path = dir.path().join("hello.py");
         let input = json!({
@@ -52,7 +52,8 @@ mod tests {
 
         assert!(!output.result.is_error);
         assert!(output.result.content.starts_with("Created "));
-        assert!(!output.result.content.contains("print"));
+        assert!(output.result.content.contains("Diff for "));
+        assert!(output.result.content.contains("+print('one')"));
         let change = &output.presentations[0].changes[0];
         assert_eq!(change.additions, 2);
         assert_eq!(change.hunks[0].lines[1].content, "print('two')");

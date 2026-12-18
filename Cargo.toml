@@ -4,7 +4,7 @@ members = [
     "crates/bbrs-types",
     "crates/bbrs-protocol",
     "crates/bbrs-compact",
-    "crates/bbrs-process",
+    "crates/bbrs-sandbox",
     "crates/bbrs-config",
     "crates/bbrs-providers",
     "crates/bbrs-tools",
@@ -30,7 +30,7 @@ keyring = "4.2.0"
 bbrs-types     = { path = "crates/bbrs-types" }
 bbrs-protocol  = { path = "crates/bbrs-protocol" }
 bbrs-compact   = { path = "crates/bbrs-compact" }
-bbrs-process   = { path = "crates/bbrs-process" }
+bbrs-sandbox   = { path = "crates/bbrs-sandbox" }
 bbrs-config    = { path = "crates/bbrs-config" }
 bbrs-providers = { path = "crates/bbrs-providers" }
 bbrs-tools     = { path = "crates/bbrs-tools" }

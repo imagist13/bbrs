@@ -8,4 +8,5 @@ pub mod message;
 pub mod presentation;
 pub mod skill_types;
 pub mod spawner;
+pub mod todo;
 pub mod tool;

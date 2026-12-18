@@ -29,7 +29,7 @@
 | `aion-config` | `bbrs-config` |
 | `aion-mcp` | `bbrs-mcp` |
 | `aion-memory` | `bbrs-memory` |
-| `aion-process` | `bbrs-process` |
+| `aion-process` | `bbrs-sandbox` |
 | `aion-protocol` | `bbrs-protocol` |
 | `aion-providers` | `bbrs-providers` |
 | `aion-skills` | `bbrs-skills` |

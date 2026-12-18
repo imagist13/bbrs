@@ -889,13 +889,13 @@ async fn test_engine_token_usage_tracking() {
 }
 
 // ---------------------------------------------------------------------------
-// test_engine_max_turns_runs_one_grace_finalization
+// Exhausting max_turns after a tool round stops without another model request.
 //
-// Verifies that exhausting max_turns after a tool round gets one tool-disabled
-// finalization request before falling back to StopReason::MaxTurns.
+// The finalization reserve is conditional capacity, not a trigger for an
+// implicit provider call after normal turns are exhausted.
 // ---------------------------------------------------------------------------
 #[tokio::test]
-async fn test_engine_max_turns_runs_one_grace_finalization() {
+async fn test_engine_max_turns_stops_without_an_extra_model_request() {
     let provider = Arc::new(FullRecordingRequestProvider::new(vec![
         vec![
             LlmEvent::ToolUse {
@@ -940,30 +940,17 @@ async fn test_engine_max_turns_runs_one_grace_finalization() {
     let result = engine
         .run("Keep calling tools", "")
         .await
-        .expect("engine should succeed with grace finalization");
+        .expect("engine should stop cleanly at its budget");
 
-    assert_eq!(result.stop_reason, StopReason::EndTurn);
-    assert_eq!(result.text, "Final from existing tool result");
+    assert_eq!(result.stop_reason, StopReason::MaxTurns);
+    assert!(result.text.is_empty());
     assert_eq!(result.turns, 1);
 
     let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 1);
     assert!(
         recorded[0].tool_count > 0,
         "normal request should include registered tools"
-    );
-    assert_eq!(recorded[1].tool_count, 0);
-    let last_message = recorded[1]
-        .messages
-        .last()
-        .expect("grace finalization request should include control prompt");
-    assert_eq!(last_message.role, Role::User);
-    assert!(
-        matches!(
-            &last_message.content[..],
-            [ContentBlock::Text { text }] if text.contains("Do not call any more tools")
-        ),
-        "grace finalization prompt should forbid more tool calls"
     );
 }
 
@@ -998,7 +985,7 @@ async fn finalization_requests_can_be_asserted_without_tools() {
 }
 
 #[tokio::test]
-async fn repeated_tool_call_failure_turns_finalize_without_more_tools() {
+async fn repeated_tool_call_failure_turns_stop_without_more_tools() {
     let provider = Arc::new(FullRecordingRequestProvider::new(vec![
         tool_call_failure_turn("tool-1"),
         tool_call_failure_turn("tool-2"),
@@ -1023,29 +1010,19 @@ async fn repeated_tool_call_failure_turns_finalize_without_more_tools() {
     let result = engine
         .run("keep retrying a failing tool", "")
         .await
-        .expect("engine should finalize repeated tool-call-failure loops");
+        .expect("engine should stop at its repeated-failure breaker");
 
-    assert_eq!(result.stop_reason, StopReason::EndTurn);
-    assert_eq!(result.text, "The tool is blocked by permission settings.");
+    assert_eq!(result.stop_reason, StopReason::MaxTurns);
+    assert!(result.text.is_empty());
     assert_eq!(result.turns, 3);
 
     let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 4);
+    assert_eq!(recorded.len(), 3);
     assert!(recorded[..3].iter().all(|request| request.tool_count > 0));
-    assert_eq!(recorded[3].tool_count, 0);
-    assert!(recorded[3].messages.iter().any(|message| {
-        message.content.iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::ToolResult { content, is_error: true, .. }
-                    if content.contains("permission denied")
-            )
-        })
-    }));
 }
 
 #[tokio::test]
-async fn repeated_tool_call_failure_threshold_one_finalizes_immediately() {
+async fn repeated_tool_call_failure_threshold_one_stops_immediately() {
     let provider = Arc::new(FullRecordingRequestProvider::new(vec![
         tool_call_failure_turn("tool-1"),
         vec![
@@ -1069,20 +1046,19 @@ async fn repeated_tool_call_failure_threshold_one_finalizes_immediately() {
     let result = engine
         .run("keep retrying a failing tool", "")
         .await
-        .expect("engine should finalize repeated tool-call-failure loops");
+        .expect("engine should stop at its repeated-failure breaker");
 
-    assert_eq!(result.stop_reason, StopReason::EndTurn);
-    assert_eq!(result.text, "The tool failed because permission was denied.");
+    assert_eq!(result.stop_reason, StopReason::MaxTurns);
+    assert!(result.text.is_empty());
     assert_eq!(result.turns, 1);
 
     let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 1);
     assert!(recorded[0].tool_count > 0);
-    assert_eq!(recorded[1].tool_count, 0);
 }
 
 #[tokio::test]
-async fn repeated_tool_call_failure_disabled_runs_grace_finalization() {
+async fn repeated_tool_call_failure_disabled_respects_remaining_budget() {
     let provider = Arc::new(FullRecordingRequestProvider::new(vec![
         tool_call_failure_turn("tool-1"),
         tool_call_failure_turn("tool-2"),
@@ -1097,7 +1073,7 @@ async fn repeated_tool_call_failure_disabled_runs_grace_finalization() {
     let requests = provider.requests();
 
     let mut config = test_config();
-    config.max_turns = Some(2);
+    config.max_turns = Some(3);
     config.max_tool_call_failure_turns = Some(0);
 
     let mut registry = ToolRegistry::new();
@@ -1109,28 +1085,15 @@ async fn repeated_tool_call_failure_disabled_runs_grace_finalization() {
         .await
         .expect("engine should stop cleanly");
 
-    assert_eq!(result.stop_reason, StopReason::EndTurn);
-    assert_eq!(result.text, "Final after tool-call failures");
+    assert_eq!(result.stop_reason, StopReason::MaxTurns);
+    assert!(result.text.is_empty());
     assert_eq!(result.turns, 2);
 
     let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded.len(), 2);
     assert!(
         recorded[0].tool_count > 0,
         "normal requests should include registered tools"
-    );
-    assert_eq!(recorded[2].tool_count, 0);
-    let last_message = recorded[2]
-        .messages
-        .last()
-        .expect("grace finalization request should include control prompt");
-    assert_eq!(last_message.role, Role::User);
-    assert!(
-        matches!(
-            &last_message.content[..],
-            [ContentBlock::Text { text }] if text.contains("Do not call any more tools")
-        ),
-        "grace finalization prompt should forbid more tool calls"
     );
 }
 
@@ -1243,7 +1206,7 @@ async fn repeated_tool_call_malformed_threshold_one_stops_immediately() {
 }
 
 #[tokio::test]
-async fn repeated_tool_call_malformed_disabled_runs_grace_finalization() {
+async fn repeated_tool_call_malformed_disabled_respects_remaining_budget() {
     let provider = Arc::new(FullRecordingRequestProvider::new(vec![
         tool_call_malformed_turn("bad", "", json!({})),
         tool_call_malformed_turn("bad", "", json!({})),
@@ -1259,7 +1222,7 @@ async fn repeated_tool_call_malformed_disabled_runs_grace_finalization() {
 
     let mut config = test_config();
     config.max_tool_call_malformed_turns = Some(0);
-    config.max_turns = Some(2);
+    config.max_turns = Some(3);
 
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(MockTool::new("mock_tool", "unused", false)));
@@ -1270,28 +1233,15 @@ async fn repeated_tool_call_malformed_disabled_runs_grace_finalization() {
         .await
         .expect("engine should stop cleanly");
 
-    assert_eq!(result.stop_reason, StopReason::EndTurn);
-    assert_eq!(result.text, "Final after malformed attempts");
+    assert_eq!(result.stop_reason, StopReason::MaxTurns);
+    assert!(result.text.is_empty());
     assert_eq!(result.turns, 2);
 
     let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded.len(), 2);
     assert!(
         recorded[0].tool_count > 0,
         "normal requests should include registered tools"
-    );
-    assert_eq!(recorded[2].tool_count, 0);
-    let last_message = recorded[2]
-        .messages
-        .last()
-        .expect("grace finalization request should include control prompt");
-    assert_eq!(last_message.role, Role::User);
-    assert!(
-        matches!(
-            &last_message.content[..],
-            [ContentBlock::Text { text }] if text.contains("Do not call any more tools")
-        ),
-        "grace finalization prompt should forbid more tool calls"
     );
 }
 

@@ -1,10 +1,10 @@
 import { Box, Text } from "ink";
 import { getCurrentTheme } from "../theme";
-import { type CommandHandler } from "../commands";
+import { type CommandMeta } from "../commands";
 
 export interface CommandPaletteProps {
   selectedIndex: number;
-  commands: CommandHandler<any>[];
+  commands: readonly CommandMeta[];
 }
 
 export function CommandPalette({

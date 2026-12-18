@@ -1,12 +1,13 @@
 import React from "react";
 import { Box, Text } from "ink";
 
-import type { PermissionOption } from "../../permissions/types";
-import type { ToolCall } from "../../tools/runner.types";
+import type { PermissionOption } from "../types";
+import type { ToolCall } from "../types";
 import { getCurrentTheme } from "../theme";
 import PermissionSelector from "./PermissionSelector";
 import { getToolCallTitle } from "./tool-views";
 import { useTerminalWidth } from "../hooks/useTerminalWidth";
+import { useToolPager } from "../hooks/useToolPager";
 
 export interface ToolCallViewProps {
   call: ToolCall;
@@ -51,20 +52,18 @@ export function ToolCallView({
         <Text>{displayToolInput ? `(${displayToolInput})` : ""}</Text>
       </Text>
 
-      {(status === "executing" || status === "permission_required") && agentCode ? (
+      {(status === "executing" || status === "permission_required") &&
+      agentCode ? (
         <AgentCodePreview
           label={agentCode.label}
           code={agentCode.code}
           expanded={expanded}
+          requestId={requestId}
         />
       ) : null}
 
-      {status === "pending" && (
-        <Text dimColor>⎿{"  "}Pending...</Text>
-      )}
-      {status === "executing" && (
-        <Text>⎿{"  "}Running...</Text>
-      )}
+      {status === "pending" && <Text dimColor>⎿{"  "}Pending...</Text>}
+      {status === "executing" && <Text>⎿{"  "}Running...</Text>}
       {status === "executing" && call.partialOutput ? (
         <Box marginLeft={4}>
           <Text dimColor>{call.partialOutput}</Text>
@@ -93,9 +92,7 @@ export function ToolCallView({
       )}
 
       {status === "abort" && (
-        <Text color={getCurrentTheme().error}>
-          ⎿{"  "}Interrupted by user
-        </Text>
+        <Text color={getCurrentTheme().error}>⎿{"  "}Interrupted by user</Text>
       )}
       {status === "permission_denied" && (
         <Text color={getCurrentTheme().error}>
@@ -147,23 +144,37 @@ function AgentCodePreview({
   label,
   code,
   expanded,
+  requestId,
 }: {
   label: string;
   code: string;
   expanded: boolean;
+  requestId: string;
 }) {
   const lines = code.replace(/\n$/, "").split("\n");
-  const lineLimit = expanded ? 120 : 8;
-  const visible = lines.slice(0, lineLimit);
+  const pager = useToolPager({
+    requestId,
+    totalItems: expanded ? lines.length : 0,
+    expanded,
+  });
+  const start = expanded ? pager.start : 0;
+  const visible = expanded
+    ? lines.slice(pager.start, pager.end)
+    : lines.slice(0, 8);
   return (
     <Box marginLeft={4} flexDirection="column" marginTop={1}>
       <Text dimColor>{label}</Text>
       {visible.map((line, index) => (
-        <Text key={index} dimColor>
-          {String(index + 1).padStart(3, " ")} │ {line}
+        <Text key={start + index} dimColor>
+          {String(start + index + 1).padStart(3, " ")} │ {line}
         </Text>
       ))}
-      {lines.length > visible.length ? (
+      {expanded && pager.totalPages > 1 ? (
+        <Text dimColor>
+          … lines {pager.start + 1}-{pager.end} of {lines.length} · page{" "}
+          {pager.page + 1}/{pager.totalPages} · ctrl+n/ctrl+p to page
+        </Text>
+      ) : !expanded && lines.length > visible.length ? (
         <Text dimColor>… {lines.length - visible.length} more lines</Text>
       ) : null}
     </Box>

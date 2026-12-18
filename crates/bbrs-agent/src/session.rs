@@ -9,9 +9,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use bbrs_types::message::{ContentBlock, Message, Role, TokenUsage};
+use bbrs_memory::context_memory::ContextMemoryState;
+use bbrs_types::message::{ContentBlock, ContextNoticeChange, Message, MessageOrigin, Role, TokenUsage};
+use bbrs_types::todo::TodoList;
 
 use crate::context_usage::ContextState;
+use crate::execution::{ArtifactStore, ContextPolicy, ExecutionLog, RunState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -33,7 +36,28 @@ pub struct Session {
     pub total_usage: TokenUsage,
     #[serde(default)]
     pub context_state: ContextState,
+    #[serde(default)]
+    pub context_memory: ContextMemoryState,
     pub messages: Vec<Message>,
+    /// Durable checkpoint of the active or most recently interrupted run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<RunState>,
+    /// Explicit plan published by the model. Empty until TodoWrite is used.
+    #[serde(default, skip_serializing_if = "TodoList::is_empty")]
+    pub todo_list: TodoList,
+    /// True after a workspace mutation until an explicit verification command succeeds.
+    #[serde(default)]
+    pub verification_pending: bool,
+    /// Append-only execution facts. `messages` remains as a legacy and host
+    /// compatibility view; new model requests are projected from this log.
+    #[serde(default, skip_serializing_if = "ExecutionLog::is_empty")]
+    pub execution_log: ExecutionLog,
+    /// Content-addressed evidence retained even when removed from context.
+    #[serde(default, skip_serializing_if = "ArtifactStore::is_empty")]
+    pub artifacts: ArtifactStore,
+    /// Non-destructive context projection policy.
+    #[serde(default, skip_serializing_if = "ContextPolicy::is_empty")]
+    pub context_policy: ContextPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,8 +98,8 @@ impl SessionManager {
         }
     }
 
-    pub(crate) fn frame_log_path(&self, session_id: &str) -> PathBuf {
-        self.session_dir(session_id).join("frames.jsonl")
+    pub(crate) fn context_blob_dir(&self) -> PathBuf {
+        self.directory.join("context-blobs")
     }
 
     /// Create a new session, return it
@@ -96,7 +120,14 @@ impl SessionManager {
             cwd: cwd.to_string(),
             total_usage: TokenUsage::default(),
             context_state: ContextState::default(),
+            context_memory: ContextMemoryState::default(),
             messages: Vec::new(),
+            run_state: None,
+            todo_list: TodoList::default(),
+            verification_pending: false,
+            execution_log: ExecutionLog::default(),
+            artifacts: ArtifactStore::default(),
+            context_policy: ContextPolicy::default(),
         };
         self.with_session_lock(&session.id, || {
             if self.session_exists(&session.id)? {
@@ -182,7 +213,17 @@ impl SessionManager {
                     )
                 })?;
             session.messages.truncate(cut + 1);
+            session.execution_log = Default::default();
+            session.artifacts = Default::default();
+            session.context_policy = Default::default();
+            session
+                .execution_log
+                .import_legacy(&session.messages, &mut session.artifacts);
+            rewind_context_memory(&mut session)?;
         }
+        // A fork is a new branch; an interrupted tool round belongs to the
+        // source branch and must not be recovered as if it were forked work.
+        session.run_state = None;
         session.root_id = Some(source.root_id.clone().unwrap_or_else(|| source.id.clone()));
         session.forked_from = Some(source.id.clone());
         session.id = id;
@@ -423,11 +464,36 @@ impl SessionManager {
     }
 }
 
+fn rewind_context_memory(session: &mut Session) -> anyhow::Result<()> {
+    let epoch = session.context_memory.epoch();
+    session.context_memory.rewind_to_initial();
+    for (index, message) in session.messages.iter().enumerate() {
+        let Some(notice) = &message.context else {
+            continue;
+        };
+        if notice.epoch != epoch {
+            continue;
+        }
+        let seq = index as u64 + 1;
+        for change in &notice.changes {
+            match change {
+                ContextNoticeChange::Upsert { key, scope, hash } => {
+                    session.context_memory.replay_upsert(key, scope, hash, seq)?;
+                }
+                ContextNoticeChange::Remove { key } => {
+                    session.context_memory.replay_remove(key, seq)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn meta_from_session(session: &Session) -> SessionMeta {
     let summary = session
         .messages
         .iter()
-        .find(|m| m.role == Role::User)
+        .find(|m| m.role == Role::User && m.origin == MessageOrigin::Conversation)
         .and_then(|m| {
             m.content.iter().find_map(|c| {
                 if let ContentBlock::Text { text } = c {

@@ -1,7 +1,7 @@
 import { Box, Text } from "ink";
 
-import type { ApprovalMode } from "../../config";
-import type { MCPServerState } from "../../mcp/client";
+import type { ApprovalMode } from "../types";
+import type { MCPServerState } from "../types";
 import { getCurrentTheme } from "../theme";
 import {
   formatTokenCount,
@@ -60,6 +60,9 @@ export interface HelpBarProps {
   helpMode?: boolean;
   mcp?: MCPServerState[]; // MCP servers state
   tokenUsage?: SessionTokenUsage;
+  /** Rough output-token estimate for the in-flight stream, if any. */
+  liveOutputTokens?: number;
+  nativeTextSelection?: boolean;
 }
 
 const getStatusMessage = (approvalMode?: ApprovalMode) => {
@@ -77,6 +80,8 @@ export function HelpBar({
   helpMode = false,
   mcp = [],
   tokenUsage,
+  liveOutputTokens = 0,
+  nativeTextSelection = false,
 }: HelpBarProps) {
   const statusMessage = getStatusMessage(approvalMode);
 
@@ -89,10 +94,18 @@ export function HelpBar({
 
   // Context occupancy is model-dependent; without a protocol-supplied context
   // window we show absolute token counts instead of a hardcoded percentage.
-  const tokenDisplay =
-    tokenUsage && hasTokenUsage(tokenUsage)
-      ? `tokens ${formatTokenCount(tokenUsage.totalTokens)} (in ${formatTokenCount(tokenUsage.inputTokens)} · out ${formatTokenCount(tokenUsage.outputTokens)})`
-      : null;
+  // While a stream is running, providers have not reported exact usage yet, so
+  // the displayed output count adds a live estimate marked with `~`.
+  const live = liveOutputTokens > 0 ? liveOutputTokens : 0;
+  const liveMark = live > 0 ? "~" : "";
+  const displayInput = tokenUsage?.inputTokens ?? 0;
+  const displayOutput = (tokenUsage?.outputTokens ?? 0) + live;
+  const displayTotal = displayInput + displayOutput;
+  const showTokens =
+    tokenUsage !== undefined && (hasTokenUsage(tokenUsage) || live > 0);
+  const tokenDisplay = showTokens
+    ? `tokens ${liveMark}${formatTokenCount(displayTotal)} (in ${formatTokenCount(displayInput)} · out ${liveMark}${formatTokenCount(displayOutput)})`
+    : null;
 
   // Detailed help items in two columns
   const detailedHelpItems = [
@@ -101,7 +114,16 @@ export function HelpBar({
     ["option + enter for line break", "double tap esc to clear input"],
     ["ctrl + e to open external editor", "ctrl + o to expand/collapse tools"],
     ["click a tool group or row to toggle", "ctrl + f to browse folds"],
+    ["ctrl + r to search the session", "ctrl + b to copy latest code block"],
+    [
+      "ctrl + n / ctrl + p to page tool output",
+      "click a tool detail to focus paging",
+    ],
     ["pgup/pgdn or wheel to scroll", "scrolling to the bottom follows output"],
+    [
+      "ctrl + t releases the mouse for text selection",
+      "drag, then use the terminal's copy shortcut",
+    ],
   ];
 
   return (
@@ -124,14 +146,17 @@ export function HelpBar({
               </Box>
             </Box>
           ))}
-          {tokenUsage && hasTokenUsage(tokenUsage) ? (
+          {showTokens && tokenUsage ? (
             <Text dimColor>
-              session tokens  total {formatTokenCount(tokenUsage.totalTokens)} · in{" "}
-              {formatTokenCount(tokenUsage.inputTokens)} · out{" "}
-              {formatTokenCount(tokenUsage.outputTokens)} · cache read{" "}
+              session tokens {liveMark}
+              {formatTokenCount(displayTotal)} · in{" "}
+              {formatTokenCount(displayInput)} · out {liveMark}
+              {formatTokenCount(displayOutput)} · cache read{" "}
               {formatTokenCount(tokenUsage.cacheReadTokens)} / w{" "}
-              {formatTokenCount(tokenUsage.cacheWriteTokens)} · {tokenUsage.turns}{" "}
-              {tokenUsage.turns === 1 ? "turn" : "turns"}
+              {formatTokenCount(tokenUsage.cacheWriteTokens)} ·{" "}
+              {tokenUsage.turns > 0
+                ? `${tokenUsage.turns} ${tokenUsage.turns === 1 ? "turn" : "turns"}`
+                : "streaming"}
             </Text>
           ) : null}
         </Box>
@@ -140,29 +165,33 @@ export function HelpBar({
           {/* Main help bar */}
           <Box width="100%" flexDirection="row" justifyContent="space-between">
             <Box flexShrink={0} marginRight={2}>
-              {statusMessage && (
-                <Text
-                  color={
-                    approvalMode === "autoEdit"
-                      ? getCurrentTheme().warning
-                      : approvalMode === "yolo"
-                        ? getCurrentTheme().error
-                        : undefined
-                  }
-                >
-                  {statusMessage}
+              {nativeTextSelection ? (
+                <Text color={getCurrentTheme().warning}>
+                  selection mode: drag text · ctrl+t resume mouse
                 </Text>
+              ) : (
+                statusMessage && (
+                  <Text
+                    color={
+                      approvalMode === "autoEdit"
+                        ? getCurrentTheme().warning
+                        : approvalMode === "yolo"
+                          ? getCurrentTheme().error
+                          : undefined
+                    }
+                  >
+                    {statusMessage}
+                  </Text>
+                )
               )}
-              <Text dimColor>? for shortcuts</Text>
+              {!nativeTextSelection && (
+                <Text dimColor>? for shortcuts · ctrl+t select</Text>
+              )}
             </Box>
             <Box flexGrow={1} justifyContent="flex-end" marginLeft={2}>
               <Box flexDirection="row" alignItems="center" gap={2}>
                 {rightContent}
-                {tokenDisplay && (
-                  <Text dimColor>
-                    {tokenDisplay}
-                  </Text>
-                )}
+                {tokenDisplay && <Text dimColor>{tokenDisplay}</Text>}
               </Box>
             </Box>
           </Box>

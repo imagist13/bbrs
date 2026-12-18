@@ -47,6 +47,8 @@ fn assistant_at(blocks: Vec<ContentBlock>, ts: chrono::DateTime<Utc>) -> Message
         content: blocks,
         timestamp: Some(ts),
         turn_id: None,
+        origin: bbrs_types::message::MessageOrigin::Conversation,
+        context: None,
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::confirm::{ConfirmResult, ToolConfirmer};
@@ -13,12 +14,15 @@ use bbrs_types::tool::ToolResult;
 use bbrs_tools::ToolUpdateEmitter;
 use bbrs_tools::registry::ToolRegistry;
 
+use crate::safety::{SafetyViolation, assess_tool_call};
+
 /// The combined output of a tool execution batch: protocol content blocks
 /// paired with per-call context modifiers (None for non-skill tools).
 pub struct ToolCallOutcome {
     pub results: Vec<ContentBlock>,
     pub modifiers: Vec<Option<ContextModifier>>,
     pub follow_up_blocks: Vec<ContentBlock>,
+    pub artifact_contents: BTreeMap<String, String>,
 }
 
 pub type ToolControlHandler<'a> = dyn FnMut(&ContentBlock) -> Option<ToolResult> + Send + 'a;
@@ -26,6 +30,7 @@ pub type ToolControlHandler<'a> = dyn FnMut(&ContentBlock) -> Option<ToolResult>
 struct SingleToolExecution {
     block: ContentBlock,
     modifier: Option<ContextModifier>,
+    artifact_content: Option<String>,
     follow_up_blocks: Vec<ContentBlock>,
     presentations: Vec<ToolPresentation>,
 }
@@ -80,6 +85,7 @@ pub async fn execute_tool_calls_with_updates(
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
     let mut follow_up_blocks = Vec::new();
+    let mut artifact_contents = BTreeMap::new();
 
     for batch in partition(registry, tool_calls) {
         if batch.is_concurrent {
@@ -113,6 +119,7 @@ pub async fn execute_tool_calls_with_updates(
                 .collect();
             let batch_results = futures::future::join_all(futures).await;
             for execution in batch_results {
+                record_artifact_content(&mut artifact_contents, &execution);
                 results.push(execution.block);
                 modifiers.push(execution.modifier);
                 follow_up_blocks.extend(execution.follow_up_blocks);
@@ -148,6 +155,7 @@ pub async fn execute_tool_calls_with_updates(
                             if !block_is_error(&execution.block) {
                                 maybe_merge_skill_hooks(registry, call, hooks.as_deref_mut());
                             }
+                            record_artifact_content(&mut artifact_contents, &execution);
                             results.push(execution.block);
                             modifiers.push(execution.modifier);
                             follow_up_blocks.extend(execution.follow_up_blocks);
@@ -162,6 +170,7 @@ pub async fn execute_tool_calls_with_updates(
         results,
         modifiers,
         follow_up_blocks,
+        artifact_contents,
     })
 }
 
@@ -179,6 +188,9 @@ fn confirm_call(
     let ContentBlock::ToolUse { id, name, input, .. } = call else {
         return Ok(None);
     };
+    if let Some(violation) = assess_tool_call(name, input) {
+        return Ok(Some(safety_blocked_result(id, violation)));
+    }
 
     let input_display = serde_json::to_string(input).unwrap_or_default();
     let result = confirmer
@@ -212,6 +224,16 @@ async fn execute_single(
     let start = std::time::Instant::now();
     tracing::info!(target: "bbrs_agent", tool = %name, call_id = %id, "tool execution started");
 
+    if let Some(violation) = assess_tool_call(name, input) {
+        return SingleToolExecution {
+            block: safety_blocked_result(id, violation),
+            modifier: None,
+            artifact_content: None,
+            follow_up_blocks: Vec::new(),
+            presentations: Vec::new(),
+        };
+    }
+
     // Run pre-tool-use hooks
     if let Some(hook_engine) = hooks
         && let Err(e) = hook_engine.run_pre_tool_use(name, input).await
@@ -223,12 +245,13 @@ async fn execute_single(
                 is_error: true,
             },
             modifier: None,
+            artifact_content: None,
             follow_up_blocks: Vec::new(),
             presentations: Vec::new(),
         };
     }
 
-    let (result, modifier, follow_up_blocks, presentations) = match registry.get(name) {
+    let (result, modifier, artifact_content, follow_up_blocks, presentations) = match registry.get(name) {
         Some(tool) => {
             let max_size = tool.max_result_size();
             let on_update = update_emitter.cloned().map(|emitter| {
@@ -238,6 +261,7 @@ async fn execute_single(
             });
             let execution = tool.execute_with_update(input.clone(), on_update).await;
             let r = execution.result;
+            let artifact_content = execution.artifact_content;
             let modifier = if r.is_error {
                 None
             } else {
@@ -271,6 +295,7 @@ async fn execute_single(
                     is_error: r.is_error,
                 },
                 modifier,
+                artifact_content,
                 follow_up_blocks,
                 presentations,
             )
@@ -280,6 +305,7 @@ async fn execute_single(
                 content: format!("Unknown tool: {}", name),
                 is_error: true,
             },
+            None,
             None,
             Vec::new(),
             Vec::new(),
@@ -304,9 +330,20 @@ async fn execute_single(
             is_error: result.is_error,
         },
         modifier,
+        artifact_content,
         follow_up_blocks,
         presentations,
     }
+}
+
+fn record_artifact_content(artifact_contents: &mut BTreeMap<String, String>, execution: &SingleToolExecution) {
+    let Some(content) = execution.artifact_content.as_ref() else {
+        return;
+    };
+    let ContentBlock::ToolResult { tool_use_id, .. } = &execution.block else {
+        return;
+    };
+    artifact_contents.insert(tool_use_id.clone(), content.clone());
 }
 
 /// Execute tool calls with JSON stream protocol approval flow
@@ -327,6 +364,7 @@ pub async fn execute_tool_calls_with_approval(
     let mut results = Vec::new();
     let mut modifiers = Vec::new();
     let mut follow_up_blocks = Vec::new();
+    let mut artifact_contents = BTreeMap::new();
     let update_emitter: ToolUpdateEmitter = {
         let writer = Arc::clone(writer);
         let msg_id = msg_id.to_string();
@@ -344,6 +382,11 @@ pub async fn execute_tool_calls_with_approval(
         let ContentBlock::ToolUse { id, name, input, .. } = call else {
             continue;
         };
+        if let Some(violation) = assess_tool_call(name, input) {
+            results.push(safety_blocked_result(id, violation));
+            modifiers.push(None);
+            continue;
+        }
 
         let tool = registry.get(name);
         let category = tool.map(|t| t.category()).unwrap_or(ToolCategory::Exec);
@@ -427,6 +470,8 @@ pub async fn execute_tool_calls_with_approval(
             .await;
         }
 
+        record_artifact_content(&mut artifact_contents, &execution);
+
         // Emit tool_result event
         let presentation = (!execution.presentations.is_empty()).then(|| ToolPresentation {
             changes: execution
@@ -468,7 +513,21 @@ pub async fn execute_tool_calls_with_approval(
         results,
         modifiers,
         follow_up_blocks,
+        artifact_contents,
     })
+}
+
+fn safety_blocked_result(tool_use_id: &str, violation: SafetyViolation) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: tool_use_id.to_string(),
+        content: format!(
+            "[bbrs safety guard] Tool execution blocked: {}. \
+             This protection cannot be bypassed by --auto-approve. Use a narrower, reversible \
+             command or ask the user to perform the operation explicitly.",
+            violation.message()
+        ),
+        is_error: true,
+    }
 }
 
 /// If `call` is a Skill tool call that returned successfully, merge skill hooks into the engine.

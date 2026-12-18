@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyTokenSnapshot,
   EMPTY_TOKEN_USAGE,
+  estimateTokensFromText,
   formatTokenCount,
   recordTokenUsage,
 } from "./tokenUsage";
@@ -37,6 +39,38 @@ describe("token usage accounting", () => {
       outputTokens: Number.NaN,
     });
     expect(usage).toBe(EMPTY_TOKEN_USAGE);
+  });
+
+  it("syncs mid-run snapshots without counting another completed turn", () => {
+    const first = recordTokenUsage(EMPTY_TOKEN_USAGE, {
+      inputTokens: 1_000,
+      outputTokens: 200,
+    });
+    const synced = applyTokenSnapshot(first, {
+      inputTokens: 1_500,
+      outputTokens: 350,
+      cacheReadTokens: 300,
+    });
+
+    expect(synced).toMatchObject({
+      inputTokens: 1_500,
+      outputTokens: 350,
+      cacheReadTokens: 300,
+      totalTokens: 1_850,
+      turns: 1,
+    });
+    // An all-zero interrupted report leaves the snapshot untouched.
+    expect(
+      applyTokenSnapshot(synced, { inputTokens: 0, outputTokens: 0 }),
+    ).toBe(synced);
+  });
+
+  it("estimates live tokens from mixed-width text", () => {
+    expect(estimateTokensFromText("")).toBe(0);
+    expect(estimateTokensFromText("abcd")).toBe(1);
+    expect(estimateTokensFromText("abcde")).toBe(2);
+    expect(estimateTokensFromText("你好世界")).toBe(4);
+    expect(estimateTokensFromText("hi你好")).toBe(3);
   });
 
   it("formats token counts compactly across unit boundaries", () => {

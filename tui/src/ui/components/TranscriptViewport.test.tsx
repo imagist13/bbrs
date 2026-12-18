@@ -2,11 +2,14 @@ import { useMemo, useState } from "react";
 import { describe, expect, it } from "vitest";
 import { render } from "ink-testing-library";
 
-import type { LLMMessage } from "../../sessions/types";
-import type { ToolCall } from "../../tools/runner.types";
+import type { LLMMessage } from "../types";
+import type { ToolCall } from "../types";
 import { FoldProvider, type FoldContextValue } from "../folds";
 import type { UIFeedMessage } from "../types";
-import { TranscriptViewport } from "./TranscriptViewport";
+import {
+  TranscriptViewport,
+  type TranscriptFocusTarget,
+} from "./TranscriptViewport";
 
 function userMessage(content: string): LLMMessage {
   return {
@@ -89,12 +92,16 @@ const editCall: ToolCall = {
 
 function Harness({
   messages,
+  streamingMessages,
   toolCalls,
   height,
+  focusTarget,
 }: {
   messages: UIFeedMessage[];
+  streamingMessages?: { msgId: string; content: string }[];
   toolCalls: ToolCall[];
   height: number;
+  focusTarget?: TranscriptFocusTarget | null;
 }) {
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const fold = useMemo<FoldContextValue>(
@@ -114,6 +121,7 @@ function Harness({
     <FoldProvider value={fold}>
       <TranscriptViewport
         messages={messages}
+        streamingMessages={streamingMessages}
         toolCalls={toolCalls}
         cwd="/project"
         width={80}
@@ -121,6 +129,7 @@ function Harness({
         screenTopRow={1}
         onApprove={() => undefined}
         onReject={() => undefined}
+        focusTarget={focusTarget}
       />
     </FoldProvider>
   );
@@ -210,5 +219,38 @@ describe("TranscriptViewport", () => {
     frame = lastFrame() ?? "";
     expect(frame).toContain("lines above");
     expect(frame).not.toContain("message 16");
+  });
+
+  it("renders streaming assistant messages separately from committed messages", async () => {
+    const { lastFrame } = render(
+      <Harness
+        messages={[userMessage("hello")]}
+        streamingMessages={[{ msgId: "stream-1", content: "partial reply" }]}
+        toolCalls={[]}
+        height={20}
+      />,
+    );
+    await settle();
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("hello");
+    expect(frame).toContain("partial reply");
+  });
+
+  it("scrolls to a focus target block", async () => {
+    const messages: UIFeedMessage[] = Array.from({ length: 20 }, (_, index) =>
+      userMessage(`message ${index + 1}`),
+    );
+    const { lastFrame } = render(
+      <Harness
+        messages={messages}
+        toolCalls={[]}
+        height={10}
+        focusTarget={{ blockId: "msg:0", nonce: 1 }}
+      />,
+    );
+    await settle();
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("message 1");
+    expect(frame).not.toContain("message 20");
   });
 });

@@ -18,6 +18,10 @@ pub enum AgentError {
     UserAborted,
     #[error("Context window nearly full ({input_tokens} tokens used, limit {limit})")]
     ContextTooLong { input_tokens: u64, limit: usize },
-    #[error("Memory error: {0}")]
-    Memory(#[from] bbrs_memory::frame::FrameError),
+    #[error("Context memory error: {0}")]
+    Memory(#[from] bbrs_memory::context_memory::ContextMemoryError),
+    #[error("Invalid run state transition: {0}")]
+    InvalidRunState(String),
+    #[error("{0}")]
+    WorkspaceSafety(String),
 }

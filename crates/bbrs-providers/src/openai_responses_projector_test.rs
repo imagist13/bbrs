@@ -19,6 +19,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn responses_projection_forwards_provider_neutral_sampling_parameters() {
+        let mut compat = ProviderCompat::openai_defaults();
+        compat.sampling.temperature = Some(0.9);
+        compat.sampling.top_p = Some(1.0);
+        let body = OpenAiResponsesProjector::project(&request(vec![], vec![]), &compat).expect("responses projection");
+
+        assert_eq!(body["temperature"], 0.9);
+        assert_eq!(body["top_p"], 1.0);
+    }
+
     fn tool() -> ToolDef {
         ToolDef {
             name: "get_weather".to_string(),

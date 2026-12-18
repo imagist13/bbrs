@@ -7,7 +7,6 @@ use std::fs;
 
 use bbrs_memory::index;
 use bbrs_memory::paths;
-use bbrs_memory::prompt::build_memory_prompt;
 use bbrs_memory::store;
 use bbrs_memory::types::{MemoryEntry, MemoryType};
 
@@ -61,25 +60,17 @@ fn tc_8_1_complete_memory_lifecycle() {
         Some("integration tests must hit real DB")
     );
 
-    // 5. Build prompt — should include MEMORY.md content
-    let prompt = build_memory_prompt(&mem_dir);
-    assert!(prompt.contains(filename), "prompt should reference the memory file");
-    assert!(
-        prompt.contains("integration tests must hit real DB"),
-        "prompt should contain the index summary"
-    );
-
-    // 6. Read back the memory file — verify content integrity
+    // 5. Read back the memory file — verify content integrity
     let read_back = store::read_memory(&written_path).unwrap();
     assert_eq!(read_back.frontmatter.name.as_deref(), Some("test policy"));
     assert_eq!(read_back.frontmatter.memory_type, Some(MemoryType::Feedback));
     assert!(read_back.content.contains("testcontainers"));
 
-    // 7. Delete the memory file
+    // 6. Delete the memory file
     store::delete_memory(&written_path).unwrap();
     assert!(!written_path.exists());
 
-    // 8. Re-scan — should be empty
+    // 7. Re-scan — should be empty
     let headers_after = store::scan_memory_files(&mem_dir).unwrap();
     assert!(headers_after.is_empty(), "should find no memory files after deletion");
 }
@@ -127,11 +118,6 @@ fn tc_8_2_chinese_content_roundtrip() {
     let index_content = fs::read_to_string(&index_path).unwrap();
     assert!(index_content.contains("用户角色"));
     assert!(index_content.contains("资深后端工程师"));
-
-    // Prompt — should include Chinese index content
-    let prompt = build_memory_prompt(&mem_dir);
-    assert!(prompt.contains("用户角色"));
-    assert!(prompt.contains("资深后端工程师"));
 }
 
 // ===========================================================================

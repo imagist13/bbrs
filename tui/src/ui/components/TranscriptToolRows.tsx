@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 
-import type { ToolCall } from "../../tools/runner.types";
+import type { ToolCall } from "../types";
 import { getCurrentTheme } from "../theme";
 import { truncateToWidth } from "../textWidth";
 import { summarizeToolCall } from "../toolSummary";

@@ -1,10 +1,14 @@
 use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bbrs_agent::engine::AgentEngine;
 use bbrs_agent::error::AgentError;
 use bbrs_agent::output::OutputSink;
 use bbrs_agent::output::terminal::TerminalSink;
+use bbrs_config::config::app_config_dir;
+use bbrs_sandbox::{SandboxOptions, WorkspaceSandbox};
 
 use crate::bootstrap::{build_engine, init_logging, resolve_config};
 use crate::cli::Cli;
@@ -24,12 +28,52 @@ pub(crate) async fn run_main_flow(cli: Cli) -> anyhow::Result<()> {
     let config = resolve_config(&cli)?;
     let _log_guard = init_logging(&config, cli.log_dir.as_deref(), cli.log_level.as_deref());
 
-    let cwd = env::current_dir()?.to_string_lossy().to_string();
+    let source_cwd = env::current_dir()?;
+    let cwd = source_cwd.to_string_lossy().to_string();
+
+    if cli.json_stream && cli.sandbox {
+        anyhow::bail!("--sandbox is currently supported in terminal mode only");
+    }
+    if cli.sandbox && cli.resume.is_some() {
+        anyhow::bail!("--sandbox cannot be combined with --resume");
+    }
 
     // Branch to JSON stream mode
     if cli.json_stream {
         return json_stream::run(config, &cwd, cli.resume, cli.session_id, cli.fork_session).await;
     }
+
+    let sandbox = if cli.sandbox {
+        let sandbox_root = match cli.sandbox_root.clone() {
+            Some(root) => root,
+            None => default_sandbox_root()?,
+        };
+        Some(WorkspaceSandbox::create(
+            &source_cwd,
+            &sandbox_root,
+            SandboxOptions::default(),
+        )?)
+    } else {
+        None
+    };
+    let tool_cwd = sandbox
+        .as_ref()
+        .map(|sandbox| sandbox.workspace_root().to_string_lossy().to_string())
+        .unwrap_or_else(|| cwd.clone());
+    let runtime_env = sandbox
+        .as_ref()
+        .map(|sandbox| {
+            let home = sandbox.home_root().to_string_lossy().to_string();
+            let temp = sandbox.temp_root().to_string_lossy().to_string();
+            vec![
+                ("HOME".to_string(), home.clone()),
+                ("USERPROFILE".to_string(), home),
+                ("TMP".to_string(), temp.clone()),
+                ("TEMP".to_string(), temp.clone()),
+                ("TMPDIR".to_string(), temp),
+            ]
+        })
+        .unwrap_or_default();
 
     let provider_name = config.provider_label.clone();
     let terminal_for_resume = terminal.clone();
@@ -37,8 +81,9 @@ pub(crate) async fn run_main_flow(cli: Cli) -> anyhow::Result<()> {
 
     let result = build_engine(
         config,
-        &cwd,
+        &tool_cwd,
         output.clone(),
+        runtime_env,
         cli.resume.as_deref(),
         fork_session,
         |session| {
@@ -89,7 +134,25 @@ pub(crate) async fn run_main_flow(cli: Cli) -> anyhow::Result<()> {
         mgr.shutdown().await;
     }
 
+    if let Some(sandbox) = sandbox {
+        let root = sandbox.root().to_string_lossy();
+        eprintln!();
+        eprintln!("Sandbox retained at {root}");
+        eprintln!("Changes were not applied to {}", sandbox.source_root().display());
+        eprintln!("Inspect: bbrs sandbox diff \"{root}\"");
+        eprintln!("Apply:   bbrs sandbox apply \"{root}\" [PATH ...]");
+        eprintln!("Discard: bbrs sandbox discard \"{root}\"");
+    }
+
     Ok(())
+}
+
+fn default_sandbox_root() -> anyhow::Result<PathBuf> {
+    let base = app_config_dir().ok_or_else(|| anyhow::anyhow!("could not resolve the bbrs config directory"))?;
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    Ok(base
+        .join("sandboxes")
+        .join(format!("run-{millis}-{}", std::process::id())))
 }
 
 async fn repl_loop(

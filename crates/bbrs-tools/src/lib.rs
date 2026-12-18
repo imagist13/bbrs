@@ -8,6 +8,7 @@ pub mod managed_process;
 pub mod read;
 pub mod registry;
 mod terminal_output;
+pub mod todo;
 mod tool;
 pub mod tool_search;
 pub mod view_image;

@@ -2,8 +2,11 @@ use bbrs_types::{message::ContentBlock, skill_types::ContextModifier};
 
 pub(crate) const DEFAULT_MAX_TOOL_CALL_MALFORMED: usize = 3;
 pub(crate) const DEFAULT_MAX_TOOL_CALL_FAILURE: usize = 3;
+#[cfg(test)]
 pub(crate) const DEFAULT_MAX_ALL_ERROR_TOOL_ROUNDS: usize = 8;
+#[cfg(test)]
 pub(crate) const DEFAULT_MAX_TOOL_CALL_CYCLE_REPETITIONS: usize = 3;
+#[cfg(test)]
 const MAX_TOOL_CALL_CYCLE_PERIOD: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,16 +38,19 @@ impl ToolCallMalformedReason {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolCallMalformedFingerprint {
     calls: Vec<ToolCallMalformedFingerprintPart>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolCallFailureFingerprint {
     calls: Vec<ToolCallFailureFingerprintPart>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ToolCallMalformedFingerprintPart {
     reason: ToolCallMalformedReason,
@@ -53,12 +59,14 @@ struct ToolCallMalformedFingerprintPart {
     input: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ToolCallFailureFingerprintPart {
     name: String,
     input: String,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct ToolCallMalformedTracker {
     last: Option<ToolCallMalformedFingerprint>,
@@ -66,6 +74,7 @@ pub(crate) struct ToolCallMalformedTracker {
     limit: usize,
 }
 
+#[cfg(test)]
 impl ToolCallMalformedTracker {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -110,6 +119,7 @@ pub(crate) fn tool_call_malformed_reason(id: &str, name: &str) -> Option<ToolCal
     }
 }
 
+#[cfg(test)]
 pub(crate) fn tool_call_malformed_fingerprint(
     tool_calls: &[ContentBlock],
     tool_call_malformed_reasons: &[Option<ToolCallMalformedReason>],
@@ -137,6 +147,7 @@ pub(crate) fn tool_call_malformed_fingerprint(
     Some(ToolCallMalformedFingerprint { calls })
 }
 
+#[cfg(test)]
 pub(crate) fn tool_call_failure_fingerprint(tool_calls: &[ContentBlock]) -> Option<ToolCallFailureFingerprint> {
     if tool_calls.is_empty() {
         return None;
@@ -242,12 +253,14 @@ pub(crate) fn merge_tool_results(
     (tool_results, tool_modifiers)
 }
 
+#[cfg(test)]
 pub(crate) struct ToolCallFailureTracker {
     last: Option<ToolCallFailureFingerprint>,
     count: usize,
     limit: usize,
 }
 
+#[cfg(test)]
 impl ToolCallFailureTracker {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -284,11 +297,13 @@ impl ToolCallFailureTracker {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct ToolCallAllErrorRoundTracker {
     count: usize,
     limit: usize,
 }
 
+#[cfg(test)]
 impl ToolCallAllErrorRoundTracker {
     pub(crate) fn new(limit: usize) -> Self {
         Self { count: 0, limit }
@@ -313,17 +328,20 @@ impl ToolCallAllErrorRoundTracker {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct ToolCallCycle {
     pub(crate) period: usize,
     pub(crate) repetitions: usize,
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct ToolCallCycleTracker {
     enabled: bool,
     history: Vec<ToolCallFailureFingerprint>,
 }
 
+#[cfg(test)]
 impl ToolCallCycleTracker {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {

@@ -119,6 +119,8 @@ mod tests {
                 provider: "anthropic".to_string(),
                 model: Some("global-model".to_string()),
                 max_tokens: Some(4096),
+                temperature: None,
+                top_p: None,
                 max_turns: Some(10),
                 max_tool_call_malformed_turns: Some(6),
                 max_tool_call_failure_turns: Some(6),
@@ -131,6 +133,8 @@ mod tests {
                 provider: "openai".to_string(), // non-default -> overrides global
                 model: Some("project-model".to_string()),
                 max_tokens: Some(2048),
+                temperature: None,
+                top_p: None,
                 max_turns: Some(5), // non-default -> overrides global
                 max_tool_call_malformed_turns: Some(2),
                 max_tool_call_failure_turns: Some(2),
@@ -158,6 +162,8 @@ mod tests {
                 provider: "openai".to_string(),
                 model: Some("global-model".to_string()),
                 max_tokens: Some(1024),
+                temperature: None,
+                top_p: None,
                 max_turns: Some(5),
                 max_tool_call_malformed_turns: Some(4),
                 max_tool_call_failure_turns: Some(4),
@@ -507,8 +513,8 @@ allow = ["commit", "review-pr", "db:*"]
     }
 
     #[test]
-    fn resolve_max_turns_defaults_to_unlimited_and_preserves_explicit_limits() {
-        assert_eq!(resolve_max_turns(None), None);
+    fn resolve_max_turns_uses_safe_default_and_preserves_explicit_overrides() {
+        assert_eq!(resolve_max_turns(None), Some(32));
         assert_eq!(resolve_max_turns(Some(0)), None);
         assert_eq!(resolve_max_turns(Some(7)), Some(7));
     }

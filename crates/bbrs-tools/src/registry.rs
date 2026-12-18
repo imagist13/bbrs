@@ -25,6 +25,15 @@ impl ToolRegistry {
         self.tools.iter().find(|t| t.name() == name).map(|t| t.as_ref())
     }
 
+    /// Notify a tool that a result produced from `input` is no longer present
+    /// in the projected context. Tools may use this to drop deduplication
+    /// shortcuts whose source evidence is no longer visible to the model.
+    pub fn invalidate_context_result(&self, name: &str, input: &serde_json::Value) {
+        if let Some(tool) = self.get(name) {
+            tool.invalidate_context_result(input);
+        }
+    }
+
     /// Get all registered tool names
     pub fn tool_names(&self) -> Vec<String> {
         self.tools.iter().map(|t| t.name().to_string()).collect()

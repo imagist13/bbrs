@@ -10,7 +10,7 @@ repository.workspace = true
 bbrs-types.workspace    = true
 bbrs-protocol.workspace = true
 bbrs-config.workspace   = true
-bbrs-process.workspace  = true
+bbrs-sandbox.workspace  = true
 
 tracing.workspace     = true
 tokio.workspace       = true

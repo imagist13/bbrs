@@ -68,6 +68,14 @@ subcommand runs its action and exits — it does not start the agent main flow.
 CLI parameters / env vars        (highest priority)
 ```
 
+For isolated evaluations or test harnesses, set `BBRS_CONFIG_DIR` to replace
+the entire platform-default global config directory. This prevents user-level
+hooks, MCP servers, and memory from leaking into the run.
+
+The integrated CLI uses the `coding` tool profile by default. Set
+`BBRS_TOOL_PROFILE=full` to expose extended, skill, sub-agent, and MCP tools;
+see [turn-machine.md](turn-machine.md).
+
 ### Generate Default Config
 
 ```bash
@@ -84,7 +92,7 @@ bbrs config init
 provider = "anthropic"
 # model = "claude-sonnet-4-20250514"
 # max_tokens = 8192  # optional per-response output cap; omit to use provider/model defaults
-# max_turns = 20  # optional max model turns per run; omit or set 0 to disable
+# max_turns = 20  # model turns per run; omit uses safe default 32, 0 disables
 max_tool_call_malformed_turns = 3  # default; set 0 to disable this breaker
 max_tool_call_failure_turns = 3  # default; set 0 to disable this breaker
 
@@ -165,9 +173,9 @@ plan_directory = ".bbrs/plans"
 
 ### Runtime Limits
 
-`max_turns` is the broad model-turn limit per run. It is unset by default, so
-runs have no broad model-turn limit unless you configure one. Set it to `0` to
-explicitly disable the broad limit. See [Core Concepts](core-concepts.md) for
+`max_turns` is the hard model-turn limit per run. Omitting it uses the safe
+default of `32`; set it to `0` only for an intentional unlimited run. See
+[Core Concepts](core-concepts.md) for
 the distinction between runs, turns, tool rounds, and tool calls.
 
 `max_tool_call_malformed_turns` limits consecutive same tool-call-malformed

@@ -1,20 +1,60 @@
-import type { LlmClient } from "../../llm/client";
-import type { UIFeedMessage } from "../types";
-import type { AppActions } from "../hooks/useAppState";
-import type { MCPServerState } from "../../mcp/client";
-
 /**
- * All possible command call statuses
+ * Command palette metadata for bbrs-tui.
+ *
+ * The TUI forwards commands to the Rust core over the JSON stream protocol
+ * (or handles them locally, e.g. /clear). It does not need command handler
+ * implementations, so this module only exposes names and descriptions.
  */
-export type CommandCallStatus = "executing" | "success" | "error";
 
 /**
- * All available command names
+ * All available command names.
  */
 export type CommandName = "/clear" | "/compact" | "/init" | "/mcp";
 
 /**
- * Command result types for each command
+ * Static description of a command, shown in the command palette.
+ */
+export interface CommandMeta {
+  name: CommandName;
+  description: string;
+}
+
+/**
+ * All available commands shown in the palette.
+ */
+export const ALL_COMMANDS: readonly CommandMeta[] = [
+  {
+    name: "/clear",
+    description: "Clear the current conversation and start fresh",
+  },
+  {
+    name: "/init",
+    description: "Analyze the project and create an AGENTS.md guide",
+  },
+  {
+    name: "/compact",
+    description: "Compress conversation history via bbrs",
+  },
+  {
+    name: "/mcp",
+    description: "Show MCP server connection status",
+  },
+] as const;
+
+/**
+ * Whether a string is one of the known command names.
+ */
+export function isCommandName(value: string): value is CommandName {
+  return ALL_COMMANDS.some((command) => command.name === value);
+}
+
+/**
+ * Command call status.
+ */
+export type CommandCallStatus = "executing" | "success" | "error";
+
+/**
+ * Command result types for each command.
  */
 export type ClearResult = void;
 
@@ -25,7 +65,7 @@ export type InitResult = void;
 export type MCPResult = MCPServerState[];
 
 /**
- * Generic type for command results based on command name
+ * Generic type for command results based on command name.
  */
 export type CommandConcreteResult<T extends CommandName> = T extends "/clear"
   ? ClearResult
@@ -38,7 +78,7 @@ export type CommandConcreteResult<T extends CommandName> = T extends "/clear"
         : never;
 
 /**
- * Command call interface - represents a command execution
+ * Command call interface - represents a command execution in the UI feed.
  */
 export interface CommandCall<CName extends CommandName = CommandName> {
   kind: "cmd";
@@ -56,20 +96,6 @@ export interface CommandCall<CName extends CommandName = CommandName> {
   autoTriggered?: boolean;
 }
 
-/**
- * Command handler interface
- */
-export interface CommandHandler<Output> {
-  name: CommandName;
-  description: string;
-  execute: (
-    messages: UIFeedMessage[],
-    llmClient: LlmClient,
-    actions: AppActions,
-    onExecutePrompt: (prompt: string) => Promise<void>,
-  ) => Promise<Output>;
-}
-
 export function isTerminalCommandState(status: CommandCallStatus): boolean {
   return status === "success" || status === "error";
 }
@@ -77,3 +103,5 @@ export function isTerminalCommandState(status: CommandCallStatus): boolean {
 export function isTransientCommandState(status: CommandCallStatus): boolean {
   return status === "executing";
 }
+import type { MCPServerState } from "../types";
+

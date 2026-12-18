@@ -5,6 +5,7 @@ const CONTEXT_LINES: usize = 3;
 const MAX_PREVIEW_LINES: usize = 4_000;
 const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_LINE_BYTES: usize = 4 * 1024;
+const MAX_MODEL_DIFF_CHARS: usize = 6000;
 
 #[derive(Debug)]
 struct FlatLine<'a> {
@@ -109,6 +110,60 @@ pub(crate) fn build_file_change(
         hunks,
         truncated,
     })
+}
+
+/// Render a bounded model-facing diff after a successful file edit.
+pub(crate) fn render_model_diff(change: &FileChange) -> String {
+    let header = format!("Diff for {} (+{} -{})", change.path, change.additions, change.deletions);
+    let mut output = header;
+    let mut used = output.chars().count();
+    let mut truncated = change.truncated;
+
+    'hunks: for hunk in &change.hunks {
+        let hunk_header = format!(
+            "\n@@ -{},{} +{},{} @@",
+            hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+        );
+        if used + hunk_header.chars().count() > MAX_MODEL_DIFF_CHARS {
+            truncated = true;
+            break;
+        }
+        output.push_str(&hunk_header);
+        used += hunk_header.chars().count();
+        for line in &hunk.lines {
+            let prefix = match line.kind {
+                DiffLineKind::Addition => '+',
+                DiffLineKind::Deletion => '-',
+                DiffLineKind::Context => ' ',
+            };
+            let remaining = MAX_MODEL_DIFF_CHARS.saturating_sub(used);
+            if remaining < 3 {
+                truncated = true;
+                break 'hunks;
+            }
+            output.push('\n');
+            output.push(prefix);
+            used += 2;
+            let available = remaining.saturating_sub(2);
+            let content_chars = line.content.chars().count();
+            if content_chars > available {
+                output.extend(line.content.chars().take(available.saturating_sub(1)));
+                output.push('…');
+                truncated = true;
+                break 'hunks;
+            }
+            output.push_str(&line.content);
+            used += content_chars;
+            if line.content_truncated {
+                truncated = true;
+            }
+        }
+    }
+
+    if truncated {
+        output.push_str("\n[diff truncated]");
+    }
+    output
 }
 
 fn hunk_ranges(lines: &[FlatLine<'_>]) -> Vec<(usize, usize)> {

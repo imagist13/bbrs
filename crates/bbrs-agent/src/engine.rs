@@ -1,57 +1,70 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::replace;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::agent_memory::AgentMemory;
 use crate::cache_diagnostics::{CacheBreakDetector, CacheDiagnostic, CacheStats};
 use crate::commands::{CommandContext, CommandRegistry, CommandResult, SlashCommand, default_registry};
 use crate::compact::auto::{CompactError, autocompact, should_autocompact};
 use crate::compact::emergency::is_at_emergency_limit;
 use crate::compact::estimate::{estimate_tokens_from_tool_image, estimate_tokens_from_tool_result};
-use crate::compact::micro::{microcompact, should_microcompact};
-use crate::compact::pressure::{ContextPressure, assess, available_input_budget};
+use crate::compact::pressure::available_input_budget;
 use crate::compact::state::CompactState;
 use crate::confirm::ToolConfirmer;
 use crate::context_usage::{
     ContextState, ContextStatus, PromptUsage, estimate_content_tokens, estimate_messages_tokens, estimate_text_tokens,
     estimate_tool_definitions_tokens,
 };
+use crate::edit_journal::EditJournal;
 use crate::error::AgentError;
+use crate::execution::{
+    ArtifactStore, ContextPolicy, ExecutionLog, ModelRequestKind, RunBudget, RunState, StallNotice, TerminationReason,
+    ToolCallRecord,
+};
+use crate::memory_context::discover_context_sources;
 use crate::orchestration::{ExecutionControl, execute_tool_calls_with_approval, execute_tool_calls_with_updates};
 use crate::output::OutputSink;
 use crate::plan::prompt::plan_mode_instructions;
 use crate::plan::state::PlanState;
 use crate::session::{Session, SessionManager};
 use crate::stream::StreamOutcome;
+#[cfg(test)]
+use crate::tool_call::tool_call_malformed_fingerprint;
 use crate::tool_call::{
-    DEFAULT_MAX_TOOL_CALL_FAILURE, DEFAULT_MAX_TOOL_CALL_MALFORMED, ToolCallFailureFingerprint,
-    ToolCallMalformedFingerprint, merge_tool_results, tool_call_failure_fingerprint, tool_call_malformed_fingerprint,
-    tool_call_malformed_reason,
+    DEFAULT_MAX_TOOL_CALL_FAILURE, DEFAULT_MAX_TOOL_CALL_MALFORMED, merge_tool_results, tool_call_malformed_reason,
 };
 use crate::tool_policy::ToolPolicy;
-use crate::turn::{FinalizationReason, ToolLoopWarning, TurnGuardAction, TurnGuards, TurnKind, TurnOutcome};
+use crate::tool_runtime::{ToolExposure, ToolProfile, resolve_tool_exposure};
+use crate::turn::{FinalizationReason, TurnKind, TurnOutcome};
 use anyhow::{Error as AnyhowError, Result as AnyhowResult};
 use bbrs_compact::CompactLevel;
 use bbrs_config::compact::CompactConfig;
 use bbrs_config::compat::ProviderCompat;
 use bbrs_config::config::Config;
 use bbrs_config::hooks::HookEngine;
+use bbrs_memory::context_memory::{ContextChange, ContextMemory, ContextMemoryState};
+use bbrs_memory::paths::auto_memory_dir;
 use bbrs_protocol::ToolApprovalManager;
-use bbrs_protocol::events::ToolCategory;
 use bbrs_protocol::writer::ProtocolEmitter;
 use bbrs_providers::provider::{LlmProvider, create_provider};
 use bbrs_tools::ToolUpdateEmitter;
 use bbrs_tools::registry::ToolRegistry;
 use bbrs_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
-use bbrs_types::message::{ContentBlock, ImageInputCapability, Message, Role, StopReason, TokenUsage};
+use bbrs_types::message::{
+    ContentBlock, ContextNotice, ContextNoticeChange, ImageInputCapability, Message, MessageOrigin, Role, StopReason,
+    TokenUsage,
+};
 use bbrs_types::skill_types::{ContextModifier, PlanModeTransition, effort_to_string};
+use bbrs_types::todo::{TodoList, TodoStatus};
 use bbrs_types::tool::ToolDef;
 use chrono::Utc;
 use serde_json::to_string;
 use tokio::sync::mpsc::Receiver;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use uuid::Uuid;
+
+mod run_support;
 
 #[derive(Debug)]
 pub struct AgentResult {
@@ -66,14 +79,6 @@ pub struct AgentResult {
 /// (or the whole answer) inside reasoning content; a normal turn with tools
 /// still available lets them recover, unlike the tool-less finalization path.
 const EMPTY_FINAL_RETRY_PROMPT: &str = "The previous response contained no visible answer text. Respond again now: provide the answer as visible text, or issue the intended tool call as a proper tool call. Do not leave the answer or tool calls inside reasoning.";
-
-const COMPLETION_GATE_PROMPT: &str = "\
-This task changed files or external state, but no validated completion action was recorded. \
-Do not close the task with ordinary assistant text. Review the working memory and current artifacts. \
-If the requested boundary has been observed, call CompleteTask with current evidence frame IDs. \
-If required evidence is missing, perform the missing check when possible. \
-If it cannot be checked, call CompleteTask with status partial or blocked and list the unresolved work. \
-Do not cite evidence that applies to an older artifact.";
 
 pub struct AgentEngine {
     // Provider request configuration.
@@ -94,6 +99,20 @@ pub struct AgentEngine {
     // Conversation and run state.
     /// Conversation history used to build the next provider request.
     messages: Vec<Message>,
+    /// Append-only facts retained separately from the projected context.
+    execution_log: ExecutionLog,
+    /// Immutable output artifacts referenced by execution results.
+    artifacts: ArtifactStore,
+    /// Non-destructive compaction and cache-invalidation policy.
+    context_policy: ContextPolicy,
+    /// Durable state for the active or interrupted run.
+    run_state: Option<RunState>,
+    /// Explicit plan published through TodoWrite.
+    todo_list: TodoList,
+    /// Whether workspace edits still require an explicit verification command.
+    verification_pending: bool,
+    /// Per-run undo journal for structured workspace edits.
+    edit_journal: Option<EditJournal>,
     /// Cumulative token usage across the active session/run.
     total_usage: TokenUsage,
     /// Output message ID for the currently streaming run.
@@ -120,6 +139,12 @@ pub struct AgentEngine {
     tools: ToolRegistry,
     /// Runtime authorization applied to tool advertisement and execution.
     tool_policy: ToolPolicy,
+    /// Product-level set of tools exposed to the model.
+    tool_profile: ToolProfile,
+    /// Deferred tools enabled during the current run.
+    active_tools: BTreeSet<String>,
+    /// Background jobs that require process-control tools.
+    background_jobs: BTreeSet<String>,
     /// Shared tool confirmer used for approval policy decisions.
     confirmer: Arc<Mutex<ToolConfirmer>>,
     /// Tool names currently allowed without additional approval.
@@ -132,8 +157,18 @@ pub struct AgentEngine {
     session_manager: Option<SessionManager>,
     /// Active session record updated as the conversation progresses.
     current_session: Option<Session>,
-    /// Immutable working-memory frames for the active session.
-    memory: AgentMemory,
+    /// Keyed, content-addressed context shared with the active session.
+    memory: ContextMemory,
+    /// Project-specific file-backed memory directory.
+    memory_directory: Option<PathBuf>,
+    /// Workspace used to discover instruction and memory sources.
+    memory_workspace: PathBuf,
+    /// Context epoch whose workspace instructions were injected into history.
+    instructions_epoch: Option<u64>,
+    /// Stable context snapshot injected at the start of the current epoch.
+    context_baseline: String,
+    /// Per-workspace environment facts kept after the cacheable system prefix.
+    runtime_context: String,
 
     // Output and host protocol integration.
     /// Sink for user-visible and host-visible output events.
@@ -208,6 +243,8 @@ impl AgentEngine {
 
         let allow_list = config.tools.allow_list.clone();
         let compact_config = config.compact.clone();
+        let memory_directory = auto_memory_dir(&cwd);
+        let memory_workspace = cwd.clone();
 
         let prompt_usage = PromptUsage::from_system_prompt(&system_prompt);
         let mut engine = Self {
@@ -219,6 +256,13 @@ impl AgentEngine {
             system_prompt,
             reasoning_effort: None,
             messages: Vec::new(),
+            execution_log: ExecutionLog::default(),
+            artifacts: ArtifactStore::default(),
+            context_policy: ContextPolicy::default(),
+            run_state: None,
+            todo_list: TodoList::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: TokenUsage::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -232,12 +276,20 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            tool_profile: ToolProfile::Full,
+            active_tools: BTreeSet::new(),
+            background_jobs: BTreeSet::new(),
             confirmer: Arc::new(Mutex::new(confirmer)),
             allow_list,
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd.clone(), runtime_env)),
             session_manager,
             current_session: None,
-            memory: AgentMemory::in_memory(),
+            memory: ContextMemory::in_memory(),
+            memory_directory,
+            memory_workspace,
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -308,11 +360,15 @@ impl AgentEngine {
         let context_state = session.context_state.clone();
         let mut compact_state = CompactState::new();
         compact_state.last_input_tokens = context_state.context_usage;
-        let mut memory = session_manager
+        let mut execution_log = session.execution_log.clone();
+        let mut artifacts = session.artifacts.clone();
+        execution_log.import_legacy(&session.messages, &mut artifacts);
+        let memory = session_manager
             .as_ref()
-            .map(|manager| AgentMemory::open(&manager.frame_log_path(&session.id)))
-            .unwrap_or_else(AgentMemory::in_memory);
-        memory.attach_memory_session(&session.id);
+            .map(|manager| ContextMemory::open(manager.context_blob_dir(), session.context_memory.clone()))
+            .unwrap_or_else(ContextMemory::in_memory);
+        let memory_directory = auto_memory_dir(&cwd);
+        let memory_workspace = cwd.clone();
         let mut engine = Self {
             provider,
             model: config.model.clone(),
@@ -322,6 +378,13 @@ impl AgentEngine {
             system_prompt,
             reasoning_effort: None,
             messages: session.messages.clone(),
+            execution_log,
+            artifacts,
+            context_policy: session.context_policy.clone(),
+            run_state: session.run_state.clone(),
+            todo_list: session.todo_list.clone(),
+            verification_pending: session.verification_pending,
+            edit_journal: None,
             total_usage: session.total_usage.clone(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -335,12 +398,20 @@ impl AgentEngine {
                 .unwrap_or(DEFAULT_MAX_TOOL_CALL_FAILURE),
             tools,
             tool_policy: ToolPolicy::default(),
+            tool_profile: ToolProfile::Full,
+            active_tools: BTreeSet::new(),
+            background_jobs: BTreeSet::new(),
             confirmer: Arc::new(Mutex::new(confirmer)),
             allow_list,
             hooks: Some(HookEngine::new_with_env(config.hooks.clone(), cwd, runtime_env)),
             session_manager,
             current_session: Some(session),
             memory,
+            memory_directory,
+            memory_workspace,
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -357,6 +428,14 @@ impl AgentEngine {
         };
         if engine.context_state.context_usage == 0 {
             engine.refresh_local_context_estimate();
+        }
+        engine.instructions_epoch = engine.injected_instruction_epoch();
+        if let Err(error) = engine.refresh_context_baseline() {
+            error!(
+                target: "bbrs_agent",
+                error = %error,
+                "failed to restore context memory baseline"
+            );
         }
         engine
     }
@@ -392,9 +471,32 @@ impl AgentEngine {
         }
     }
 
+    pub(crate) fn set_tool_profile(&mut self, tool_profile: ToolProfile) {
+        if self.tool_profile != tool_profile {
+            self.tool_profile = tool_profile;
+            self.refresh_local_context_estimate();
+        }
+    }
+
+    fn tool_exposure(&self) -> ToolExposure {
+        resolve_tool_exposure(
+            &self.tools,
+            self.tool_profile,
+            &self.tool_policy,
+            self.plan_state.is_active,
+            self.compat.image_input().supports_images(),
+            &self.active_tools,
+            &self.background_jobs,
+        )
+    }
+
     /// Replace bootstrap-derived prompt category metadata.
     pub(crate) fn set_prompt_usage(&mut self, prompt_usage: PromptUsage) {
         self.prompt_usage = prompt_usage;
+    }
+
+    pub(crate) fn set_runtime_context(&mut self, runtime_context: String) {
+        self.runtime_context = runtime_context;
     }
 
     /// Get the current session ID (if sessions are enabled and initialized)
@@ -507,227 +609,566 @@ impl AgentEngine {
     /// Append a message to the conversation history, stamped with the
     /// current run's turn id (the session-side fork anchor).
     fn push_history(&mut self, role: Role, content: Vec<ContentBlock>) {
+        self.push_history_with_artifacts(role, content, &BTreeMap::new());
+    }
+
+    fn push_history_with_artifacts(
+        &mut self,
+        role: Role,
+        content: Vec<ContentBlock>,
+        artifact_contents: &BTreeMap<String, String>,
+    ) {
         let mut message = Message::now(role, content);
         message.turn_id = self.current_turn_id.clone();
+        self.execution_log
+            .append_message_with_artifacts(message.clone(), &mut self.artifacts, artifact_contents);
         self.messages.push(message);
     }
 
+    fn push_runtime_control(&mut self, kind: crate::execution::RuntimeControlKind, text: String) {
+        let mut message =
+            Message::now(Role::User, vec![ContentBlock::Text { text }]).with_origin(MessageOrigin::RuntimeControl);
+        message.turn_id = self.current_turn_id.clone();
+        self.execution_log.append_control(kind, message.clone());
+    }
+
+    fn push_context_history(&mut self, text: String, changes: &[ContextChange]) {
+        let mut message =
+            Message::now(Role::User, vec![ContentBlock::Text { text }]).with_origin(MessageOrigin::Context);
+        message.turn_id = self.current_turn_id.clone();
+        message.context = Some(ContextNotice {
+            epoch: self.memory.state().epoch(),
+            changes: changes
+                .iter()
+                .map(|change| match change {
+                    ContextChange::Upsert { key, scope, hash } => ContextNoticeChange::Upsert {
+                        key: key.as_str().to_string(),
+                        scope: scope.as_str().to_string(),
+                        hash: hash.as_str().to_string(),
+                    },
+                    ContextChange::Remove { key } => ContextNoticeChange::Remove {
+                        key: key.as_str().to_string(),
+                    },
+                })
+                .collect(),
+        });
+        self.execution_log.append_message(message.clone(), &mut self.artifacts);
+        self.messages.push(message);
+    }
+
+    fn sync_context_memory(&mut self) -> Result<(), AgentError> {
+        let sources = discover_context_sources(&self.memory_workspace, self.memory_directory.as_deref())?;
+        let seq = self.messages.len() as u64 + 1;
+        let changes = self.memory.sync(sources, seq)?;
+        if !changes.is_empty() {
+            let notice = self.memory.render_changes(&changes)?;
+            self.push_context_history(notice, &changes);
+        }
+        self.refresh_context_baseline()?;
+        self.ensure_instruction_reminder()?;
+        self.refresh_local_context_estimate();
+        Ok(())
+    }
+
+    fn refresh_context_baseline(&mut self) -> Result<(), AgentError> {
+        self.context_baseline = self.memory.render_initial_memory()?;
+        self.prompt_usage.memory_tokens = estimate_text_tokens(&self.context_baseline);
+        self.prompt_usage.memory_files = self
+            .memory
+            .state()
+            .initial()
+            .keys()
+            .filter(|key| !key.as_str().starts_with("instruction/"))
+            .map(|key| key.as_str().to_string())
+            .collect();
+        Ok(())
+    }
+
+    fn ensure_instruction_reminder(&mut self) -> Result<(), AgentError> {
+        let epoch = self.memory.state().epoch();
+        if self.instructions_epoch == Some(epoch) {
+            return Ok(());
+        }
+        let reminder = self.memory.render_current_instructions()?;
+        if !reminder.is_empty() {
+            self.push_context_history(reminder, &[]);
+        }
+        self.instructions_epoch = Some(epoch);
+        Ok(())
+    }
+
+    fn injected_instruction_epoch(&self) -> Option<u64> {
+        let epoch = self.memory.state().epoch();
+        self.messages.iter().rev().find_map(|message| {
+            let notice = message.context.as_ref()?;
+            (message.origin == MessageOrigin::Context && notice.epoch == epoch && notice.changes.is_empty())
+                .then_some(epoch)
+        })
+    }
+
+    fn completion_blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        if self.todo_list.has_unfinished() {
+            let items = self
+                .todo_list
+                .unfinished()
+                .map(|item| {
+                    format!(
+                        "{} [{}]",
+                        item.content,
+                        match item.status {
+                            TodoStatus::Pending => "pending",
+                            TodoStatus::InProgress => "in_progress",
+                            TodoStatus::Completed => "completed",
+                            TodoStatus::Blocked => "blocked",
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            blockers.push(format!("The explicit todo list still has unfinished items: {items}."));
+        }
+        if self.verification_pending {
+            blockers.push(
+                "Workspace files were modified after the last successful verification. Run a relevant \
+                 check with ExecCommand and verify=true, or fix it and mark the work blocked."
+                    .to_string(),
+            );
+        }
+        blockers
+    }
+
     async fn run_inner(&mut self, content_blocks: Vec<ContentBlock>, msg_id: &str) -> Result<AgentResult, AgentError> {
+        self.edit_journal = Some(
+            EditJournal::new(&self.memory_workspace)
+                .map_err(|error| AgentError::WorkspaceSafety(format!("failed to start edit journal: {error}")))?,
+        );
+        let result = self.run_inner_transaction(content_blocks, msg_id).await;
+        self.finish_run_transaction(result)
+    }
+
+    fn finish_run_transaction(&mut self, result: Result<AgentResult, AgentError>) -> Result<AgentResult, AgentError> {
+        let Some(mut journal) = self.edit_journal.take() else {
+            return result;
+        };
+        match result {
+            Ok(result) => {
+                let blockers = self.completion_blockers();
+                if !blockers.is_empty() {
+                    let rollback_error = journal.rollback().err();
+                    let message = format!(
+                        "Run stopped with unfinished obligations: {}{}",
+                        blockers.join(" "),
+                        rollback_error
+                            .map(|error| format!(" Rollback also failed: {error}."))
+                            .unwrap_or_else(|| " Workspace edits were rolled back.".to_string())
+                    );
+                    self.output.emit_error(&message);
+                    return Err(AgentError::WorkspaceSafety(message));
+                }
+                if let Err(error) = journal.validate_utf8() {
+                    let _ = journal.rollback();
+                    let message = format!("Workspace validation failed; edits were rolled back: {error}");
+                    self.output.emit_error(&message);
+                    return Err(AgentError::WorkspaceSafety(message));
+                }
+                journal.commit();
+                Ok(result)
+            }
+            Err(error) => {
+                match journal.rollback() {
+                    Ok(restored) if !restored.is_empty() => {
+                        self.output.emit_info(&format!(
+                            "Rolled back {} workspace file(s) after the run failed.",
+                            restored.len()
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(rollback_error) => {
+                        self.output
+                            .emit_error(&format!("Failed to roll back workspace edits: {rollback_error}"));
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_inner_transaction(
+        &mut self,
+        content_blocks: Vec<ContentBlock>,
+        msg_id: &str,
+    ) -> Result<AgentResult, AgentError> {
         self.msg_id = msg_id.to_string();
+        self.active_tools.clear();
         self.current_turn_id = Some(
             self.pending_turn_id
                 .take()
                 .unwrap_or_else(|| Uuid::now_v7().to_string()),
         );
-        let turn_id = self
-            .current_turn_id
-            .clone()
-            .expect("current turn id was assigned above");
-        let session_id = self
-            .current_session
-            .as_ref()
-            .map(|session| session.id.clone())
-            .unwrap_or_else(|| format!("ephemeral-{turn_id}"));
-        let request_text = content_blocks
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.memory.begin_run(&session_id, &turn_id, &request_text)?;
+        self.recover_pending_tool_round()?;
+        self.sync_context_memory()?;
         self.output.emit_stream_start(msg_id);
 
         let user_tokens = estimate_content_tokens(&content_blocks);
         self.push_history(Role::User, content_blocks);
         self.record_local_context_addition(user_tokens);
+
+        let turn_id = self.current_turn_id.clone().unwrap_or_default();
+        let reserve = usize::from(self.max_turns_per_run.is_some());
+        let mut state = RunState::new(
+            Uuid::now_v7().to_string(),
+            turn_id,
+            RunBudget {
+                max_model_requests: self.max_turns_per_run,
+                finalization_reserve: reserve,
+                max_consecutive_failed_rounds: self.max_tool_call_failure_turns,
+                max_consecutive_malformed_rounds: self.max_tool_call_malformed_turns,
+                stall_after_rounds: 2,
+                input_token_budget: available_input_budget(&self.compact_config).min(usize::MAX as u64) as usize,
+            },
+        );
+        self.run_state = Some(state.clone());
         self.save_session();
 
-        let mut guards = TurnGuards::new(
-            self.max_turns_per_run,
-            self.max_tool_call_malformed_turns,
-            self.max_tool_call_failure_turns,
-        );
-        loop {
-            if let Some(limit) = guards.turn_budget_reached() {
-                self.save_session();
-                let message = format!(
-                    "Stopped after reaching the turn budget (max_turns={limit}); the task did not converge. Try adjusting the request or retrying."
-                );
-                warn!(target: "bbrs_agent", limit, "stopping agent run at turn budget");
-                self.output.emit_error(&message);
-                return Ok(AgentResult {
-                    text: String::new(),
-                    stop_reason: StopReason::MaxTurns,
-                    usage: self.total_usage.clone(),
-                    turns: guards.counted_turns(),
-                });
+        let mut convergence_next = false;
+        let mut completion_guard_reminded = false;
+        'run: loop {
+            if state.begin_model_request(ModelRequestKind::Normal).is_err() {
+                return self.stop_run(&mut state, TerminationReason::MaxTurns);
             }
+            self.run_state = Some(state.clone());
+            // Persist the fact that a model request was counted before making
+            // the potentially expensive provider call.
+            self.save_session();
 
-            let outcome = self.run_turn(TurnKind::Normal).await?;
-            guards.record_counted_turn();
-
+            let turn_kind = if std::mem::take(&mut convergence_next) {
+                TurnKind::Convergence
+            } else {
+                TurnKind::Normal
+            };
+            let outcome = match self.run_turn(turn_kind).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let _ = state.terminate(TerminationReason::ProviderFailure);
+                    self.run_state = Some(state);
+                    self.save_session();
+                    return Err(error);
+                }
+            };
+            let outcome = if turn_kind.disable_tools() && !outcome.tool_calls.is_empty() {
+                warn!(
+                    target: "bbrs_agent",
+                    tool_call_count = outcome.tool_calls.len(),
+                    "discarding tool calls emitted while tools were disabled"
+                );
+                let mut sanitized = outcome;
+                sanitized.tool_calls.clear();
+                sanitized.stop_reason = StopReason::EndTurn;
+                sanitized
+            } else {
+                outcome
+            };
             let tool_calls = match TurnOutcome::from_stream(outcome) {
                 TurnOutcome::ToolRound(outcome) => {
                     self.emit_deferred_output(&outcome);
+                    let tool_calls = outcome.tool_calls.clone();
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
-                    self.save_session();
-                    outcome.tool_calls
+                    tool_calls
                 }
                 TurnOutcome::Final(outcome) => {
+                    let blockers = self.completion_blockers();
+                    if !blockers.is_empty() && !completion_guard_reminded {
+                        completion_guard_reminded = true;
+                        state
+                            .retry_after_rejected_final()
+                            .map_err(|error| AgentError::InvalidRunState(error.to_string()))?;
+                        self.run_state = Some(state.clone());
+                        let guard = format!(
+                            "[Completion guard: do not finalize yet. {} Continue the active work now. \
+                             Do not ask the user to confirm a task that is already in progress. If an item \
+                             is genuinely blocked, mark it blocked with a concrete reason before answering.]",
+                            blockers.join(" ")
+                        );
+                        self.record_local_context_addition(estimate_text_tokens(&guard));
+                        self.push_runtime_control(crate::execution::RuntimeControlKind::CompletionGuard, guard);
+                        self.save_session();
+                        continue 'run;
+                    }
                     let assistant_content = build_assistant_content(&outcome);
                     self.push_history(Role::Assistant, assistant_content);
+                    state
+                        .complete()
+                        .map_err(|error| AgentError::InvalidRunState(error.to_string()))?;
+                    self.run_state = Some(state.clone());
                     self.save_session();
-                    if self.memory.completion_required(Utc::now()) {
-                        let correction = vec![ContentBlock::Text {
-                            text: COMPLETION_GATE_PROMPT.to_string(),
-                        }];
-                        self.record_local_context_addition(estimate_content_tokens(&correction));
-                        self.push_history(Role::User, correction);
-                        self.save_session();
-                        continue;
-                    }
                     self.emit_deferred_output(&outcome);
                     return Ok(AgentResult {
                         text: outcome.assistant_text,
                         stop_reason: outcome.stop_reason,
                         usage: self.total_usage.clone(),
-                        turns: guards.counted_turns(),
+                        turns: state.model_turns,
                     });
                 }
-                TurnOutcome::Truncated(outcome) => {
-                    self.emit_deferred_output(&outcome);
-                    let assistant_content = build_assistant_content(&outcome);
-                    self.push_history(Role::Assistant, assistant_content);
-                    self.save_session();
-                    return self
-                        .finalize_once(
-                            FinalizationReason::MaxTokens,
-                            outcome.assistant_text,
-                            guards.counted_turns(),
-                            StopReason::MaxTokens,
-                        )
-                        .await;
-                }
                 TurnOutcome::EmptyFinal(outcome) => {
-                    let retry_allowed = guards.allow_empty_final_retry();
                     warn!(
                         target: "bbrs_agent",
                         stop_reason = ?outcome.stop_reason,
                         assistant_text_bytes = outcome.assistant_text.len(),
                         thinking_text_bytes = outcome.thinking_text.len(),
                         tool_call_count = outcome.tool_calls.len(),
-                        retried = !retry_allowed,
+                        retried = false,
                         "provider turn produced no valid final answer"
                     );
+                    let retry_allowed = state
+                        .retry_after_empty_final()
+                        .map_err(|error| AgentError::InvalidRunState(error.to_string()))?;
                     if !retry_allowed {
+                        return self.stop_run(&mut state, TerminationReason::EmptyFinal);
+                    }
+                    self.run_state = Some(state.clone());
+                    self.record_local_context_addition(estimate_text_tokens(EMPTY_FINAL_RETRY_PROMPT));
+                    self.push_runtime_control(
+                        crate::execution::RuntimeControlKind::EmptyFinalRetry,
+                        EMPTY_FINAL_RETRY_PROMPT.to_string(),
+                    );
+                    self.save_session();
+                    continue;
+                }
+                TurnOutcome::Truncated(outcome) => {
+                    self.emit_deferred_output(&outcome);
+                    let assistant_content = build_assistant_content(&outcome);
+                    self.push_history(Role::Assistant, assistant_content);
+                    if state.request_finalization().is_err() {
+                        return self.stop_run(&mut state, TerminationReason::MaxTokens);
+                    }
+                    self.run_state = Some(state.clone());
+                    self.save_session();
+                    let finalized = self
+                        .finalize_once(
+                            FinalizationReason::MaxTokens,
+                            outcome.assistant_text,
+                            state.model_turns,
+                            StopReason::MaxTokens,
+                        )
+                        .await;
+                    let _ = state.terminate(TerminationReason::MaxTokens);
+                    self.run_state = Some(state);
+                    self.save_session();
+                    return finalized;
+                }
+            };
+
+            let call_records = tool_calls
+                .iter()
+                .filter_map(|call| {
+                    let ContentBlock::ToolUse { id, name, input, .. } = call else {
+                        return None;
+                    };
+                    Some(ToolCallRecord::new(id.clone(), name.clone(), input.clone()))
+                })
+                .collect::<Vec<_>>();
+            if state.begin_tool_round(call_records).is_err() {
+                return self.stop_run(&mut state, TerminationReason::MaxTurns);
+            }
+            self.run_state = Some(state.clone());
+            // Write-ahead checkpoint: persistence precedes every tool side
+            // effect. A resumed session therefore cannot confuse "started"
+            // with "safe to execute again".
+            self.save_session();
+
+            let restricted_read_versions = state.restricted_read_versions();
+            let ToolRoundOutput {
+                tool_results,
+                tool_modifiers,
+                follow_up_blocks,
+                artifact_contents,
+                all_tool_calls_malformed,
+                runtime_blocked_reads,
+            } = self.execute_tool_round(&tool_calls, &restricted_read_versions).await?;
+
+            self.apply_context_modifiers(&tool_modifiers);
+
+            self.emit_tool_results(&tool_calls, &tool_results);
+            self.record_tool_context_estimate(&tool_results, &follow_up_blocks);
+
+            self.push_history_with_artifacts(Role::User, tool_results, &artifact_contents);
+            if !follow_up_blocks.is_empty() {
+                self.push_history(Role::User, follow_up_blocks);
+            }
+            let visible_messages = self.messages.clone();
+            let result_records = self.structured_tool_results(
+                &tool_calls,
+                &visible_messages,
+                &artifact_contents,
+                all_tool_calls_malformed,
+            );
+            let retrieval_artifacts: BTreeSet<String> = result_records
+                .iter()
+                .filter(|result| result.observation.is_some())
+                .filter_map(|result| result.artifact.as_ref().map(|artifact| artifact.id.clone()))
+                .collect();
+            let transition = state
+                .commit_tool_round(result_records)
+                .map_err(|error| AgentError::InvalidRunState(error.to_string()))?;
+            for result in state.completed_results.iter().rev().take(tool_calls.len()) {
+                if let Some(artifact) = &result.artifact {
+                    if result.semantics == bbrs_types::tool::ToolResultSemantics::NoChange
+                        && !retrieval_artifacts.contains(&artifact.id)
+                    {
+                        self.context_policy.refresh_artifacts.insert(artifact.id.clone());
+                    } else {
+                        self.context_policy.refresh_artifacts.remove(&artifact.id);
+                    }
+                }
+            }
+            if let crate::execution::RoundTransition::Continue {
+                stall_notice: Some(notice),
+            } = &transition
+            {
+                let steer = stall_guidance(notice);
+                self.record_local_context_addition(estimate_text_tokens(&steer));
+                let kind = match notice.level {
+                    1 => crate::execution::RuntimeControlKind::StallSteer,
+                    2 => crate::execution::RuntimeControlKind::StallRestrict,
+                    _ => crate::execution::RuntimeControlKind::StallConverge,
+                };
+                self.push_runtime_control(kind, steer);
+                convergence_next = notice.level >= 3;
+            }
+            if matches!(transition, crate::execution::RoundTransition::Continue { .. })
+                && state.budget.max_consecutive_failed_rounds > 2
+                && state.retries.consecutive_failed_rounds == 2
+            {
+                let guidance = format!(
+                    "[Tool recovery required: the same tool call has failed 2/{} times. Do not repeat it unchanged. \
+                     Inspect the latest error, change arguments or strategy, use another tool, or explain the blocker \
+                     in the final answer.]",
+                    state.budget.max_consecutive_failed_rounds
+                );
+                self.record_local_context_addition(estimate_text_tokens(&guidance));
+                self.push_runtime_control(crate::execution::RuntimeControlKind::ToolRecovery, guidance);
+            }
+            if !runtime_blocked_reads.is_empty() && !convergence_next {
+                let paths = runtime_blocked_reads.join(", ");
+                let steer = format!(
+                    "[Runtime convergence: attempted to continue reading saturated target(s): {paths}. \
+                     Tool use is disabled for the next response. Report confirmed findings, unresolved items, \
+                     and the next concrete action.]"
+                );
+                self.record_local_context_addition(estimate_text_tokens(&steer));
+                self.push_runtime_control(crate::execution::RuntimeControlKind::StallConverge, steer);
+                convergence_next = true;
+            }
+
+            self.run_state = Some(state.clone());
+            self.save_session();
+
+            match transition {
+                crate::execution::RoundTransition::Continue { .. } => {
+                    let remaining = self
+                        .max_turns_per_run
+                        .map(|limit| limit.saturating_sub(state.model_turns));
+                    if remaining.is_some_and(|remaining| remaining <= reserve) {
+                        return self.stop_run(&mut state, TerminationReason::MaxTurns);
+                    }
+                }
+                crate::execution::RoundTransition::Stop { termination } => {
+                    if termination.reason == TerminationReason::RepeatedMalformedToolCall {
+                        let _ = state.terminate(termination.reason.clone());
+                        self.run_state = Some(state.clone());
+                        self.save_session();
+                        return Err(AgentError::ToolCallMalformed {
+                            count: state.retries.consecutive_malformed_rounds,
+                            limit: self.max_tool_call_malformed_turns,
+                        });
+                    }
+                    if termination.reason == TerminationReason::RepeatedToolFailure {
+                        let turns = state.model_turns;
                         return self
                             .finalize_once(
-                                FinalizationReason::EmptyFinal,
-                                outcome.assistant_text,
-                                guards.counted_turns(),
+                                FinalizationReason::ToolFailure,
+                                String::new(),
+                                turns,
                                 StopReason::EndTurn,
                             )
                             .await;
                     }
-
-                    // First retry runs as a normal turn with tools available,
-                    // so a model that hid its tool call in reasoning can
-                    // re-issue it properly instead of being forced into a
-                    // tool-less finalization answer.
-                    let retry_blocks = vec![ContentBlock::Text {
-                        text: EMPTY_FINAL_RETRY_PROMPT.to_string(),
-                    }];
-                    self.record_local_context_addition(estimate_content_tokens(&retry_blocks));
-                    self.push_history(Role::User, retry_blocks);
-                    self.save_session();
-                    continue;
+                    return self.stop_run(&mut state, termination.reason);
                 }
-            };
-
-            // need to execute tool calls before the next turn
-            let ToolRoundOutput {
-                mut tool_results,
-                tool_modifiers,
-                follow_up_blocks,
-                tool_call_malformed_fingerprint,
-                tool_call_failure_fingerprint,
-                all_tool_results_error,
-            } = self.execute_tool_round(&tool_calls).await?;
-
-            // Apply any context modifiers from skill executions before the next turn.
-            self.apply_context_modifiers(&tool_modifiers);
-
-            let guard_action = guards.after_tool_round(
-                tool_call_malformed_fingerprint,
-                tool_call_failure_fingerprint,
-                all_tool_results_error,
-            );
-            if let TurnGuardAction::Warn(warning) = guard_action {
-                append_tool_loop_warning(&mut tool_results, warning);
-            }
-
-            self.memory.record_tool_round(&tool_calls, &tool_results)?;
-            self.emit_tool_results(&tool_calls, &tool_results);
-            self.record_tool_context_estimate(&tool_results, &follow_up_blocks);
-
-            self.push_history(Role::User, tool_results);
-            if !follow_up_blocks.is_empty() {
-                self.push_history(Role::User, follow_up_blocks);
-            }
-
-            // Save session after each tool round.
-            self.save_session();
-
-            match guard_action {
-                TurnGuardAction::Continue | TurnGuardAction::Warn(_) => {}
-                TurnGuardAction::Finalize(reason) => {
-                    return self
-                        .finalize_once(reason, String::new(), guards.counted_turns(), StopReason::MaxTurns)
-                        .await;
-                }
-                TurnGuardAction::Stop(err) => return Err(err),
             }
         }
     }
 
     /// Build the next provider request, applying plan-mode tool/system filtering
     /// and recording the prompt state for cache diagnostics.
+    fn request_runtime_context(&self) -> String {
+        let mut sections = Vec::new();
+        if !self.runtime_context.is_empty() {
+            sections.push(self.runtime_context.clone());
+        }
+        let todo_context = self.todo_list.render_context();
+        if !todo_context.is_empty() {
+            sections.push(todo_context);
+        }
+        if self.verification_pending {
+            sections.push(
+                "# Pending verification\nWorkspace files changed after the last successful check. \
+                 Run a relevant test, build, lint, or typecheck with ExecCommand verify=true before \
+                 claiming completion."
+                    .to_string(),
+            );
+        }
+        sections.join("\n\n")
+    }
+
     fn build_request(&mut self, kind: TurnKind) -> LlmRequest {
         let image_input = self.compat.image_input();
         let tools = self.tool_definitions_for_turn(kind);
 
-        // Build system prompt: append plan mode instructions when active
-        let system = if self.plan_state.is_active {
-            format!("{}\n\n{}", self.system_prompt, plan_mode_instructions())
-        } else {
-            self.system_prompt.clone()
-        };
+        // The context baseline stays stable inside an epoch. Mid-epoch changes
+        // are appended once as context-origin messages instead of rebuilding
+        // this system prompt and invalidating the prompt cache.
+        let mut system_sections = vec![self.system_prompt.clone()];
+        if !self.context_baseline.is_empty() {
+            system_sections.push(self.context_baseline.clone());
+        }
+        if self.plan_state.is_active {
+            system_sections.push(plan_mode_instructions().to_string());
+        }
+        let system = system_sections.join("\n\n");
 
-        // Record prompt state for cache diagnostics
-        self.cache_detector.record_request(&system, &tools);
-
-        let mut messages = self.messages.clone();
-        if let Some(working_context) = self.memory.working_context(Utc::now()) {
-            // Working memory is compiled from immutable frames for each
-            // request. It survives history compaction without being discarded
-            // with individual tool results.
-            messages.push(Message::now(
-                Role::User,
-                vec![ContentBlock::Text { text: working_context }],
-            ));
+        let mut messages = self.project_context(&system, &tools);
+        let runtime_context = self.request_runtime_context();
+        if !runtime_context.is_empty() {
+            let mut environment = Message::now(Role::User, vec![ContentBlock::Text { text: runtime_context }])
+                .with_origin(MessageOrigin::Context);
+            environment.turn_id = self.current_turn_id.clone();
+            // Keep mandatory context and the original task first, then place
+            // environment facts at a fixed position inside the first turn.
+            // Appending them to every request would move the message after
+            // later conversation turns and break prefix caching.
+            let insert_at = messages
+                .iter()
+                .position(|message| message.role == Role::User && message.origin != MessageOrigin::Context)
+                .map_or(messages.len(), |index| index.saturating_add(1));
+            messages.insert(insert_at, environment);
         }
         if let Some(prompt) = kind.control_prompt() {
-            messages.push(Message::now(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text: prompt.to_string(),
-                }],
-            ));
+            messages.push(
+                Message::now(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: prompt.to_string(),
+                    }],
+                )
+                .with_origin(MessageOrigin::RuntimeControl),
+            );
         }
         project_image_input(&mut messages, image_input, &self.model);
+        self.cache_detector
+            .record_request_with_messages(&system, &tools, &messages);
 
         LlmRequest {
             model: self.model.clone(),
@@ -741,22 +1182,17 @@ impl AgentEngine {
     }
 
     fn tool_definitions_for_turn(&self, kind: TurnKind) -> Vec<ToolDef> {
-        let image_input = self.compat.image_input();
         if kind.disable_tools() {
             Vec::new()
-        } else if self.plan_state.is_active {
-            self.tools.to_tool_defs_filtered(|tool| {
-                (self.tool_policy.allows(tool.name()) || tool.name() == "CompleteTask")
-                    && (!tool.requires_image_input() || image_input.supports_images())
-                    && tool.category() == ToolCategory::Info
-                    && tool.name() != "EnterPlanMode"
-            })
         } else {
-            self.tools.to_tool_defs_filtered(|tool| {
-                (self.tool_policy.allows(tool.name()) || tool.name() == "CompleteTask")
-                    && (!tool.requires_image_input() || image_input.supports_images())
-                    && tool.name() != "ExitPlanMode"
-            })
+            let exposure = self.tool_exposure();
+            let mut definitions = self
+                .tools
+                .to_tool_defs_filtered(|tool| exposure.advertised.contains(tool.name()));
+            for definition in &mut definitions {
+                definition.deferred = false;
+            }
+            definitions
         }
     }
 
@@ -768,7 +1204,11 @@ impl AgentEngine {
     ///
     /// A `Quit` from tool execution is surfaced as `AgentError::UserAborted`
     /// after saving the session.
-    async fn execute_tool_round(&mut self, tool_calls: &[ContentBlock]) -> Result<ToolRoundOutput, AgentError> {
+    async fn execute_tool_round(
+        &mut self,
+        tool_calls: &[ContentBlock],
+        restricted_read_versions: &std::collections::BTreeMap<String, String>,
+    ) -> Result<ToolRoundOutput, AgentError> {
         let tool_call_malformed_reasons: Vec<_> = tool_calls
             .iter()
             .map(|call| {
@@ -778,7 +1218,9 @@ impl AgentEngine {
                 tool_call_malformed_reason(id, name)
             })
             .collect();
-        let tool_call_malformed_fingerprint = tool_call_malformed_fingerprint(tool_calls, &tool_call_malformed_reasons);
+        let all_tool_calls_malformed =
+            !tool_calls.is_empty() && tool_call_malformed_reasons.iter().all(Option::is_some);
+        let exposure = self.tool_exposure();
         let policy_denied_tool_names: Vec<_> = tool_calls
             .iter()
             .zip(&tool_call_malformed_reasons)
@@ -789,110 +1231,168 @@ impl AgentEngine {
                 let ContentBlock::ToolUse { name, .. } = call else {
                     return None;
                 };
-                let capability_denied = self
-                    .tools
-                    .get(name)
-                    .is_some_and(|tool| tool.requires_image_input() && !self.compat.image_input().supports_images());
-                ((!self.tool_policy.allows(name) && name != "CompleteTask") || capability_denied).then(|| name.clone())
+                (!exposure.advertised.contains(name)).then(|| name.clone())
+            })
+            .collect();
+        let runtime_block_reasons: Vec<_> = tool_calls
+            .iter()
+            .map(|call| {
+                let ContentBlock::ToolUse { name, input, .. } = call else {
+                    return None;
+                };
+                if name != "Read" {
+                    return None;
+                }
+                let path = input.get("file_path").and_then(serde_json::Value::as_str)?;
+                let blocked_version = restricted_read_versions.get(path)?;
+                if current_file_version(path).as_deref() != Some(blocked_version.as_str()) {
+                    return None;
+                }
+                Some(format!(
+                    "Read blocked: `{path}` is saturated after repeated low-yield reads at its current version. \
+                     Choose another target, use available evidence, or summarize confirmed findings and gaps."
+                ))
+            })
+            .collect();
+        let runtime_blocked_reads: Vec<_> = tool_calls
+            .iter()
+            .zip(&runtime_block_reasons)
+            .filter_map(|(call, reason)| {
+                reason.as_ref()?;
+                let ContentBlock::ToolUse { input, .. } = call else {
+                    return None;
+                };
+                input
+                    .get("file_path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        let combined_denied_tool_names: Vec<_> = tool_calls
+            .iter()
+            .zip(&policy_denied_tool_names)
+            .zip(&runtime_block_reasons)
+            .map(|((call, policy_denied), runtime_blocked)| {
+                if policy_denied.is_some() {
+                    return policy_denied.clone();
+                }
+                let ContentBlock::ToolUse { name, .. } = call else {
+                    return None;
+                };
+                runtime_blocked.as_ref().map(|_| name.clone())
             })
             .collect();
         let executable_tool_calls: Vec<_> = tool_calls
             .iter()
             .zip(&tool_call_malformed_reasons)
-            .zip(&policy_denied_tool_names)
+            .zip(&combined_denied_tool_names)
             .filter(|((_, malformed_reason), denied_name)| malformed_reason.is_none() && denied_name.is_none())
             .map(|((call, _), _)| call.clone())
             .collect();
-        let memory = &mut self.memory;
-        let mut control_handler = |call: &ContentBlock| memory.control_tool_result(call);
+        self.capture_edit_targets(&executable_tool_calls)?;
 
-        let (executable_results, executable_modifiers, follow_up_blocks) = if executable_tool_calls.is_empty() {
-            (Vec::new(), Vec::new(), Vec::new())
-        } else if let Some(ref approval_mgr) = self.approval_manager {
-            // JSON stream mode: use protocol-based approval
-            let writer = self
-                .protocol_writer
-                .as_ref()
-                .expect("protocol writer required for approval");
-            let auto_approve = self.confirmer.lock().unwrap().is_auto_approve();
-            match execute_tool_calls_with_approval(
-                &self.tools,
-                &executable_tool_calls,
-                approval_mgr,
-                writer,
-                &self.msg_id,
-                auto_approve,
-                &self.allow_list,
-                self.hooks.as_mut(),
-                self.compact_level,
-                self.toon_enabled,
-                Some(&mut control_handler),
-            )
-            .await
-            {
-                Ok(o) => (o.results, o.modifiers, o.follow_up_blocks),
-                Err(ExecutionControl::Quit) => {
-                    self.save_session();
-                    return Err(AgentError::UserAborted);
+        let (executable_results, executable_modifiers, follow_up_blocks, artifact_contents) =
+            if executable_tool_calls.is_empty() {
+                (Vec::new(), Vec::new(), Vec::new(), BTreeMap::new())
+            } else if let Some(ref approval_mgr) = self.approval_manager {
+                // JSON stream mode: use protocol-based approval
+                let writer = self
+                    .protocol_writer
+                    .as_ref()
+                    .expect("protocol writer required for approval");
+                let auto_approve = self.confirmer.lock().unwrap().is_auto_approve();
+                match execute_tool_calls_with_approval(
+                    &self.tools,
+                    &executable_tool_calls,
+                    approval_mgr,
+                    writer,
+                    &self.msg_id,
+                    auto_approve,
+                    &self.allow_list,
+                    self.hooks.as_mut(),
+                    self.compact_level,
+                    self.toon_enabled,
+                    None,
+                )
+                .await
+                {
+                    Ok(o) => (o.results, o.modifiers, o.follow_up_blocks, o.artifact_contents),
+                    Err(ExecutionControl::Quit) => {
+                        self.save_session();
+                        return Err(AgentError::UserAborted);
+                    }
                 }
-            }
-        } else {
-            // Terminal mode: use interactive confirmation
-            let output = Arc::clone(&self.output);
-            let update_emitter: ToolUpdateEmitter = Arc::new(move |call_id, tool_name, text| {
-                output.emit_tool_update(call_id, tool_name, text);
-            });
-            match execute_tool_calls_with_updates(
-                &self.tools,
-                &executable_tool_calls,
-                &self.confirmer,
-                self.hooks.as_mut(),
-                self.compact_level,
-                self.toon_enabled,
-                Some(&update_emitter),
-                Some(&mut control_handler),
-            )
-            .await
-            {
-                Ok(o) => (o.results, o.modifiers, o.follow_up_blocks),
-                Err(ExecutionControl::Quit) => {
-                    self.save_session();
-                    return Err(AgentError::UserAborted);
+            } else {
+                // Terminal mode: use interactive confirmation
+                let output = Arc::clone(&self.output);
+                let update_emitter: ToolUpdateEmitter = Arc::new(move |call_id, tool_name, text| {
+                    output.emit_tool_update(call_id, tool_name, text);
+                });
+                match execute_tool_calls_with_updates(
+                    &self.tools,
+                    &executable_tool_calls,
+                    &self.confirmer,
+                    self.hooks.as_mut(),
+                    self.compact_level,
+                    self.toon_enabled,
+                    Some(&update_emitter),
+                    None,
+                )
+                .await
+                {
+                    Ok(o) => (o.results, o.modifiers, o.follow_up_blocks, o.artifact_contents),
+                    Err(ExecutionControl::Quit) => {
+                        self.save_session();
+                        return Err(AgentError::UserAborted);
+                    }
                 }
-            }
-        };
+            };
 
-        let (tool_results, tool_modifiers) = merge_tool_results(
+        let (mut tool_results, tool_modifiers) = merge_tool_results(
             tool_calls,
             &tool_call_malformed_reasons,
-            &policy_denied_tool_names,
+            &combined_denied_tool_names,
             executable_results,
             executable_modifiers,
         );
-
-        let failed_tool_calls: Vec<_> = tool_calls
-            .iter()
-            .zip(&tool_call_malformed_reasons)
-            .zip(&tool_results)
-            .filter(|((_, malformed_reason), result)| {
-                malformed_reason.is_none() && matches!(result, ContentBlock::ToolResult { is_error: true, .. })
-            })
-            .map(|((call, _), _)| call.clone())
-            .collect();
-        let tool_call_failure_fingerprint = tool_call_failure_fingerprint(&failed_tool_calls);
-        let all_tool_results_error = tool_call_failure_fingerprint.is_some()
-            && tool_results
-                .iter()
-                .all(|result| matches!(result, ContentBlock::ToolResult { is_error: true, .. }));
+        for (result, reason) in tool_results.iter_mut().zip(runtime_block_reasons) {
+            if let (Some(reason), ContentBlock::ToolResult { content, is_error, .. }) = (reason, result) {
+                *content = reason;
+                *is_error = true;
+            }
+        }
+        self.observe_tool_runtime(tool_calls, &tool_results);
 
         Ok(ToolRoundOutput {
             tool_results,
             tool_modifiers,
             follow_up_blocks,
-            tool_call_malformed_fingerprint,
-            tool_call_failure_fingerprint,
-            all_tool_results_error,
+            artifact_contents,
+            all_tool_calls_malformed,
+            runtime_blocked_reads,
         })
+    }
+
+    fn capture_edit_targets(&mut self, calls: &[ContentBlock]) -> Result<(), AgentError> {
+        for call in calls {
+            let ContentBlock::ToolUse { name, input, .. } = call else {
+                continue;
+            };
+            if !matches!(name.as_str(), "Edit" | "Write") {
+                continue;
+            }
+            let Some(path) = input.get("file_path").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let journal = self
+                .edit_journal
+                .as_mut()
+                .ok_or_else(|| AgentError::WorkspaceSafety("workspace edit journal is not active".to_string()))?;
+            journal.capture(Path::new(path)).map_err(|error| {
+                AgentError::WorkspaceSafety(format!("failed to snapshot '{path}' before {name}: {error}"))
+            })?;
+        }
+        Ok(())
     }
 
     /// Emit each tool result to the output sink, resolving the tool name from
@@ -938,6 +1438,79 @@ impl AgentEngine {
         }
     }
 
+    fn observe_tool_runtime(&mut self, tool_calls: &[ContentBlock], tool_results: &[ContentBlock]) {
+        for call in tool_calls {
+            let ContentBlock::ToolUse { id, name, input, .. } = call else {
+                continue;
+            };
+            let Some((content, is_error)) = tool_results.iter().find_map(|result| {
+                if let ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } = result
+                    && tool_use_id == id
+                {
+                    Some((content.as_str(), *is_error))
+                } else {
+                    None
+                }
+            }) else {
+                continue;
+            };
+            match name.as_str() {
+                "TodoWrite" if !is_error => {
+                    if let Ok(list) = TodoList::parse_input(input) {
+                        let has_blocked = list.items().iter().any(|item| item.status == TodoStatus::Blocked);
+                        if has_blocked && !list.has_unfinished() {
+                            // A closed plan with an explicit blocker is the
+                            // model's auditable path for returning an
+                            // unverified result without pretending success.
+                            self.verification_pending = false;
+                        }
+                        self.todo_list = list;
+                    }
+                }
+                "Edit" | "Write" if !is_error => {
+                    self.verification_pending = true;
+                }
+                "ExecCommand"
+                    if !is_error
+                        && input.get("verify").and_then(serde_json::Value::as_bool) == Some(true)
+                        && input.get("background").and_then(serde_json::Value::as_bool) != Some(true) =>
+                {
+                    self.verification_pending = false;
+                }
+                "ToolSearch" => {
+                    if let Ok(matches) = serde_json::from_str::<Vec<serde_json::Value>>(content) {
+                        self.active_tools.extend(matches.into_iter().filter_map(|entry| {
+                            entry
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        }));
+                    }
+                }
+                "ExecCommand" if !is_error && content.contains("Command started in the background") => {
+                    if let Some(job_id) = content
+                        .lines()
+                        .find_map(|line| line.strip_prefix("JOB ID: "))
+                        .map(str::trim)
+                        .filter(|job_id| !job_id.is_empty())
+                    {
+                        self.background_jobs.insert(job_id.to_string());
+                    }
+                }
+                "ExecStop" => {
+                    if let Some(job_id) = input.get("job_id").and_then(serde_json::Value::as_str) {
+                        self.background_jobs.remove(job_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn run_turn(&mut self, kind: TurnKind) -> Result<StreamOutcome, AgentError> {
         let span = info_span!(
             target: "bbrs_agent",
@@ -952,10 +1525,12 @@ impl AgentEngine {
             self.run_compaction().await?;
             let request = self.build_request(kind);
             let mut rx = self.provider.stream(&request).await?;
-            let defer_output = self.memory.completion_required(Utc::now());
-            let outcome = self.consume_stream(&mut rx, defer_output).await?;
+            let outcome = self.consume_stream(&mut rx, kind.disable_tools()).await?;
             let has_provider_usage = self.record_turn_usage(&outcome.usage);
-            if !has_provider_usage {
+            if has_provider_usage {
+                let usage = self.total_usage.clone();
+                self.output.emit_usage(&self.msg_id, &usage);
+            } else {
                 let assistant_content = build_assistant_content(&outcome);
                 self.record_local_context_addition(estimate_content_tokens(&assistant_content));
             }
@@ -974,11 +1549,9 @@ impl AgentEngine {
     ) -> Result<AgentResult, AgentError> {
         let outcome = self.run_turn(TurnKind::Finalization(reason)).await?;
         let combined_text = format!("{}{}", prefix_text, outcome.assistant_text);
-        let completion_blocked = self.memory.completion_required(Utc::now());
         let is_success = outcome.tool_calls.is_empty()
             && outcome.stop_reason == StopReason::EndTurn
-            && !outcome.assistant_text.trim().is_empty()
-            && !completion_blocked;
+            && !outcome.assistant_text.trim().is_empty();
 
         if is_success {
             self.emit_deferred_output(&outcome);
@@ -1004,11 +1577,7 @@ impl AgentEngine {
         );
         let fallback = reason.fallback_prompt();
         self.output.emit_error(fallback);
-        let fallback_text = if completion_blocked {
-            "The task changed files or external state but stopped before validated completion. \
-             The requested outcome remains unverified."
-                .to_string()
-        } else if combined_text.trim().is_empty() {
+        let fallback_text = if combined_text.trim().is_empty() {
             fallback.to_string()
         } else {
             combined_text
@@ -1239,8 +1808,7 @@ impl AgentEngine {
         // 1. Autocompact (LLM summarization). This runs before destructive
         // tool-result clearing so the summary can preserve observed facts.
         let mut compacted = false;
-        let mut pressure_tokens = self.compact_state.last_input_tokens;
-        let pressure = assess(pressure_tokens, &self.compact_config);
+        let pressure_tokens = self.compact_state.last_input_tokens;
         let should_compact = should_autocompact(self.compact_state.last_input_tokens, &self.compact_config);
         if should_compact {
             info!(target: "bbrs_agent", context_tokens = self.compact_state.last_input_tokens, "context compaction triggered");
@@ -1259,12 +1827,20 @@ impl AgentEngine {
             .await
             {
                 Ok(result) => {
-                    self.memory.record_context_fold(&result.summary_text)?;
                     self.output.emit_info(&format!(
                         "Autocompact: summarized {} messages ({} tokens → compact)",
                         result.messages_summarized, result.pre_compact_tokens
                     ));
                     self.messages = result.messages;
+                    self.context_policy.summary_checkpoint = Some(crate::execution::ContextSummaryCheckpoint {
+                        through_record: self.execution_log.len(),
+                        messages: self.messages.clone(),
+                    });
+                    self.invalidate_all_projected_result_caches();
+                    self.memory.begin_epoch(self.messages.len() as u64);
+                    self.instructions_epoch = None;
+                    self.refresh_context_baseline()?;
+                    self.ensure_instruction_reminder()?;
                     self.context_state.record_compact();
                     self.refresh_local_context_estimate();
                     self.save_session();
@@ -1301,36 +1877,9 @@ impl AgentEngine {
             }
         }
 
-        // 2. Microcompact fallback (lightweight, no LLM call). A successful
-        // autocompact has already replaced the old messages, so clearing
-        // results again would only discard details in the new summary.
-        let mandatory_fold = self.compact_config.enabled && pressure >= ContextPressure::Orange;
-        if !compacted && (mandatory_fold || should_microcompact(&self.messages, &self.compact_config)) {
-            let result = microcompact(&mut self.messages, &self.compact_config);
-            if result.cleared_count > 0 {
-                pressure_tokens = pressure_tokens.saturating_sub(result.estimated_tokens_freed as u64);
-                self.output.emit_info(&format!(
-                    "Microcompact: cleared {} tool results (~{} tokens freed)",
-                    result.cleared_count, result.estimated_tokens_freed
-                ));
-                self.context_state.record_microcompact();
-                self.sync_compact_watermark();
-                self.save_session();
-            }
-        }
-
-        // Orange pressure must not send the un-folded request. Microcompact is
-        // the deterministic fallback when the LLM summary failed or its
-        // circuit breaker is open.
-        if !compacted
-            && self.compact_config.enabled
-            && assess(pressure_tokens, &self.compact_config) >= ContextPressure::Orange
-        {
-            return Err(AgentError::ContextTooLong {
-                input_tokens: pressure_tokens,
-                limit: available_input_budget(&self.compact_config) as usize,
-            });
-        }
+        // Microcompaction is a projection decision, not an edit to execution
+        // facts. `project_context` omits old artifact bodies before the API
+        // request and invalidates their producer caches at the same boundary.
 
         // 3. Emergency check (skip if autocompact just succeeded)
         if !compacted && is_at_emergency_limit(pressure_tokens, &self.compact_config) {
@@ -1393,8 +1942,9 @@ impl AgentEngine {
             session.context_state = self.context_state.clone();
             mgr.save(&session)?;
             info!(target: "bbrs_agent", session_id = %session.id, provider = %provider_name, model = %self.model, "session started");
-            self.memory
-                .attach_session(&session.id, &mgr.frame_log_path(&session.id))?;
+            self.memory = ContextMemory::open(mgr.context_blob_dir(), ContextMemoryState::default());
+            self.instructions_epoch = None;
+            self.context_baseline.clear();
             self.current_session = Some(session);
         }
         Ok(())
@@ -1631,6 +2181,13 @@ impl AgentEngine {
             session.messages = self.messages.clone();
             session.total_usage = self.total_usage.clone();
             session.context_state = self.context_state.clone();
+            session.context_memory = self.memory.state().clone();
+            session.execution_log = self.execution_log.clone();
+            session.artifacts = self.artifacts.clone();
+            session.context_policy = self.context_policy.clone();
+            session.run_state = self.run_state.clone();
+            session.todo_list = self.todo_list.clone();
+            session.verification_pending = self.verification_pending;
             session.updated_at = Utc::now();
             if let Err(e) = mgr.save(session) {
                 self.output.emit_error(&format!("Failed to save session: {}", e));
@@ -1646,6 +2203,35 @@ impl AgentEngine {
     /// already be in memory without its matching results. Add synthetic error
     /// results so the next request can safely reuse this history.
     pub fn abort_current_turn(&mut self, reason: &str) -> Vec<(String, String)> {
+        if let Some(mut journal) = self.edit_journal.take() {
+            match journal.rollback() {
+                Ok(restored) if !restored.is_empty() => {
+                    self.output.emit_info(&format!(
+                        "Rolled back {} workspace file(s) after cancellation.",
+                        restored.len()
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.output.emit_error(&format!(
+                        "Failed to roll back workspace edits after cancellation: {error}"
+                    ));
+                }
+            }
+        }
+        if let Some(state) = &self.run_state
+            && let Some(pending) = state.pending_tool_round()
+        {
+            let pending = pending
+                .calls
+                .iter()
+                .map(|call| (call.id.clone(), call.name.clone()))
+                .collect::<Vec<_>>();
+            if let Err(error) = self.recover_pending_tool_round() {
+                error!(target: "bbrs_agent", error = %error, "failed to reconcile interrupted tool round");
+            }
+            return pending;
+        }
         let Some(last_message) = self.messages.last() else {
             return Vec::new();
         };
@@ -1703,6 +2289,37 @@ impl AgentEngine {
     }
 }
 
+fn stall_guidance(notice: &StallNotice) -> String {
+    if notice.path == "workspace" {
+        return "No new workspace state or useful observation was produced in the last tool rounds. \
+                Use the information already available to make a concrete change, run a materially \
+                different verification step, or explain the blocker."
+            .to_string();
+    }
+    let metrics = format!(
+        "`{}` is {:.0}% covered; the latest reads were {:.0}% overlap across {} low-yield round(s)",
+        notice.path, notice.coverage_percent, notice.recent_overlap_percent, notice.low_yield_rounds
+    );
+    match notice.level {
+        1 => format!(
+            "[Runtime convergence: {metrics}. Stop rereading covered ranges. Use current evidence, read only uncovered ranges, or summarize the result and remaining gaps.]"
+        ),
+        2 => format!(
+            "[Runtime convergence: {metrics}. Further reads of this saturated file will be rejected. Choose a new target, use available evidence, or summarize the result and remaining gaps.]"
+        ),
+        _ => format!(
+            "[Runtime convergence: {metrics}. Investigation is closed for this turn. Do not call tools; report confirmed findings, unresolved items, and the next concrete action.]"
+        ),
+    }
+}
+
+fn current_file_version(path: &str) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let mtime_ms = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    Some(format!("{mtime_ms}:{}", metadata.len()))
+}
+
 /// Result of running one model turn's tool calls: the per-call results and
 /// skill modifiers (aligned 1:1 with the originating `tool_calls`), plus the
 /// loop-guard signals derived from this round.
@@ -1710,34 +2327,10 @@ struct ToolRoundOutput {
     tool_results: Vec<ContentBlock>,
     tool_modifiers: Vec<Option<ContextModifier>>,
     follow_up_blocks: Vec<ContentBlock>,
-    /// `Some` only when every tool call in the round was malformed; feeds the
-    /// tool-call-malformed breaker.
-    tool_call_malformed_fingerprint: Option<ToolCallMalformedFingerprint>,
-    /// `Some` when at least one non-malformed tool call failed. The fingerprint
-    /// contains only failed calls, so successful sibling calls do not reset the
-    /// exact-call or cycle breakers.
-    tool_call_failure_fingerprint: Option<ToolCallFailureFingerprint>,
-    /// Whether the round had a non-malformed call and every result was an error.
-    all_tool_results_error: bool,
-}
-
-fn append_tool_loop_warning(tool_results: &mut [ContentBlock], warning: ToolLoopWarning) {
-    let Some(content) = tool_results.iter_mut().rev().find_map(|result| {
-        let ContentBlock::ToolResult {
-            content,
-            is_error: true,
-            ..
-        } = result
-        else {
-            return None;
-        };
-        Some(content)
-    }) else {
-        return;
-    };
-
-    content.push_str("\n\n");
-    content.push_str(&warning.guidance());
+    artifact_contents: BTreeMap<String, String>,
+    /// True only when every call was syntactically malformed.
+    all_tool_calls_malformed: bool,
+    runtime_blocked_reads: Vec<String>,
 }
 
 /// Assemble the assistant message content blocks (thinking, text, tool calls)

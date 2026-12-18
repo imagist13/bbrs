@@ -2,10 +2,11 @@ use futures::future::join_all;
 use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
-
-use bbrs_process::{CommandRunner, DEFAULT_TIMEOUT};
+use std::time::Duration;
 
 use crate::types::LoadedFrom;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -189,16 +190,19 @@ fn extract_shell_matches(content: &str) -> Vec<ShellMatch> {
 /// Execute a single shell command and return its combined stdout/stderr output.
 async fn execute_command(command: &str, cwd: &Path) -> Result<String, ShellExecutionError> {
     let shell = bbrs_config::shell::default_shell();
-    let mut command_builder = bbrs_config::shell::shell_command_builder(&shell, command, false);
-    command_builder.current_dir(cwd);
-
-    let result = CommandRunner::new(command_builder)
-        .run()
-        .await
-        .map_err(|e| ShellExecutionError::CommandFailed {
-            pattern: command.to_owned(),
-            output: e.to_string(),
-        })?;
+    let args = shell.derive_exec_args(command, false);
+    let result = bbrs_sandbox::bbrs::run_workspace_command(
+        cwd,
+        &shell.path.to_string_lossy(),
+        &args,
+        &[],
+        Some(DEFAULT_TIMEOUT),
+    )
+    .await
+    .map_err(|e| ShellExecutionError::CommandFailed {
+        pattern: command.to_owned(),
+        output: e.to_string(),
+    })?;
 
     let stdout = String::from_utf8_lossy(&result.stdout);
     let stderr = String::from_utf8_lossy(&result.stderr);

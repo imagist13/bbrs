@@ -43,6 +43,8 @@ mod tests {
             content: blocks,
             timestamp: Some(ts),
             turn_id: None,
+            origin: bbrs_types::message::MessageOrigin::Conversation,
+            context: None,
         }
     }
 

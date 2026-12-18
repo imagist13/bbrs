@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import type { UIFeedMessage } from "./types";
-import type { ToolCall } from "../tools/runner.types";
+import type { ToolCall } from "./types";
 import { buildTranscriptParts, type ToolGroup } from "./toolGroups";
 
 export interface FoldContextValue {
@@ -11,6 +11,9 @@ export interface FoldContextValue {
   /** Item currently selected in keyboard fold navigation. */
   focusedId?: string;
   navigating: boolean;
+  /** Tool request whose detail view accepts paging shortcuts. */
+  activeToolId?: string;
+  setActiveTool?: (toolId: string | undefined) => void;
 }
 
 const FoldContext = createContext<FoldContextValue | null>(null);
@@ -31,6 +34,11 @@ export function useFoldController(): FoldContextValue {
     throw new Error("FoldProvider is missing");
   }
   return context;
+}
+
+/** Optional variant for views that also render outside a FoldProvider. */
+export function useOptionalFoldController(): FoldContextValue | undefined {
+  return useContext(FoldContext) ?? undefined;
 }
 
 export interface FoldableItem {

@@ -636,4 +636,52 @@ mod tests {
             other => panic!("unexpected projection error: {other}"),
         }
     }
+
+    #[test]
+    fn sampling_parameters_are_projected_without_provider_specific_branches() {
+        let request = test_request(vec![], None);
+        let anthropic = ProviderCompat {
+            sampling: bbrs_config::compat::SamplingCompat {
+                temperature: Some(0.9),
+                top_p: Some(0.95),
+            },
+            ..ProviderCompat::anthropic_defaults()
+        };
+        let body = AnthropicWireProjector::project(
+            &request,
+            &anthropic,
+            WireParams {
+                provider: WireProvider::Anthropic,
+                anthropic_version: Some("2023-06-01"),
+                include_model_in_body: true,
+                include_stream: true,
+                cache_enabled: false,
+                sanitize_schema: false,
+            },
+        )
+        .expect("anthropic projection");
+        assert_eq!(body["temperature"], 0.9);
+        assert_eq!(body["top_p"], 0.95);
+
+        let openai = ProviderCompat {
+            sampling: bbrs_config::compat::SamplingCompat {
+                temperature: Some(0.85),
+                top_p: Some(0.9),
+            },
+            ..ProviderCompat::openai_defaults()
+        };
+        let body = OpenAiProjector::project(&request, &openai).expect("openai projection");
+        assert_eq!(body["temperature"], 0.85);
+        assert_eq!(body["top_p"], 0.9);
+    }
+
+    #[test]
+    fn unset_sampling_parameters_remain_omitted_for_default_sampling() {
+        let request = test_request(vec![], None);
+        let compat = ProviderCompat::openai_defaults();
+        let body = OpenAiProjector::project(&request, &compat).expect("openai projection");
+
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("top_p").is_none());
+    }
 }

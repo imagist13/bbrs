@@ -11,6 +11,7 @@ bbrs-types.workspace    = true
 bbrs-protocol.workspace = true
 bbrs-tools.workspace    = true
 bbrs-config.workspace   = true
+bbrs-sandbox.workspace  = true
 
 tracing.workspace     = true
 tokio.workspace       = true

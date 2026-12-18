@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -6,10 +7,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Box, Text, measureElement, useInput, type DOMElement } from "ink";
+import { Box, Text, measureElement, type DOMElement } from "ink";
 
-import type { PermissionOption } from "../../permissions/types";
-import type { ToolCall } from "../../tools/runner.types";
+import type { PermissionOption } from "../types";
+import type { ToolCall } from "../types";
+import type { LLMMessage } from "../types";
+import type { StreamingAssistantMessage } from "../hooks/useAppState";
 import { useFoldController } from "../folds";
 import { getCurrentTheme } from "../theme";
 import { displayWidth, truncateToWidth } from "../textWidth";
@@ -28,10 +31,19 @@ import {
   ToolGroupRow,
   ToolSummaryRow,
 } from "./TranscriptToolRows";
-import { isMouseSequence, parseSgrMouse } from "../mouse";
+import { parseMouseEvents } from "../mouse";
+import { useStableInput } from "../hooks/useStableInput";
+import { TOOL_PAGE_SIZE } from "../toolPaging";
+
+export interface TranscriptFocusTarget {
+  blockId: string;
+  nonce: number;
+}
 
 export interface TranscriptViewportProps {
   messages: UIFeedMessage[];
+  /** In-flight assistant replies rendered after committed messages. */
+  streamingMessages?: StreamingAssistantMessage[];
   toolCalls: ToolCall[];
   cwd: string;
   width: number;
@@ -42,6 +54,17 @@ export interface TranscriptViewportProps {
   onReject: (requestId: string) => void;
   /** Rendered as a scrollable block while the transcript is empty. */
   welcome?: ReactNode;
+  /** Scrolls the matching block into view when nonce changes. */
+  focusTarget?: TranscriptFocusTarget | null;
+}
+
+interface BlockSpec {
+  id: string;
+  foldId?: string;
+  estimate: number;
+  /** Compared shallowly across renders to reuse the previous element. */
+  signature: unknown[];
+  build: () => ReactNode;
 }
 
 interface RenderBlock {
@@ -51,14 +74,37 @@ interface RenderBlock {
   element: ReactNode;
 }
 
-function estimateTextHeight(content: string, width: number): number {
+function sameSignature(a: unknown[], b: unknown[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (!Object.is(a[index], b[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function countWrappedRows(
+  content: string,
+  width: number,
+  maxLines?: number,
+): number {
   const usable = Math.max(12, width - 6);
-  const lines = content.replace(/\n$/, "").split("\n");
+  let lines = content.replace(/\n$/, "").split("\n");
+  if (maxLines !== undefined) {
+    lines = lines.slice(0, maxLines);
+  }
   let rows = 0;
   for (const line of lines) {
     rows += Math.max(1, Math.ceil(displayWidth(line) / usable));
   }
-  return rows + 1;
+  return rows;
+}
+
+function estimateTextHeight(content: string, width: number): number {
+  return countWrappedRows(content, width) + 1;
 }
 
 function estimateDetailHeight(call: ToolCall, width: number): number {
@@ -67,27 +113,84 @@ function estimateDetailHeight(call: ToolCall, width: number): number {
   }
   const result = call.result as Record<string, unknown>;
   const presentation = result.presentation as
-    | { changes?: Array<{ hunks?: Array<{ lines?: unknown[] }> }> }
+    | {
+        changes?: Array<{
+          hunks?: Array<{
+            lines?: Array<{ content?: string }>;
+          }>;
+        }>;
+      }
     | undefined;
-  const presentedLines =
-    presentation?.changes?.reduce(
-      (sum, change) =>
-        sum +
-        (change.hunks?.reduce(
-          (hunkSum, hunk) => hunkSum + (hunk.lines?.length ?? 0),
-          0,
-        ) ?? 0),
-      0,
-    ) ?? 0;
-  if (presentedLines > 0) {
-    return Math.min(242, presentedLines + 4);
+  const usable = Math.max(12, width - 6);
+  let presentedLines = 0;
+  let headerRows = 0;
+  for (const change of presentation?.changes ?? []) {
+    if (presentedLines >= TOOL_PAGE_SIZE) {
+      break;
+    }
+    headerRows += 1;
+    for (const hunk of change.hunks ?? []) {
+      if (presentedLines >= TOOL_PAGE_SIZE) {
+        break;
+      }
+      headerRows += 1;
+      for (const line of hunk.lines ?? []) {
+        if (presentedLines >= TOOL_PAGE_SIZE) {
+          break;
+        }
+        presentedLines += 1;
+        const content = typeof line.content === "string" ? line.content : "";
+        headerRows += Math.max(1, Math.ceil(displayWidth(content) / usable));
+      }
+    }
   }
-  const output = typeof result.output === "string" ? result.output : "";
-  return Math.min(242, estimateTextHeight(output, width));
+  if (presentedLines > 0) {
+    // Expanded structured diffs render one page of rows plus a footer.
+    return Math.min(
+      TOOL_PAGE_SIZE * 2 + 4,
+      presentedLines > 0 ? Math.max(presentedLines, headerRows) + 2 : 2,
+    );
+  }
+  const output =
+    typeof result.output === "string"
+      ? result.output
+      : typeof result.stdout === "string" || typeof result.stderr === "string"
+        ? `${typeof result.stdout === "string" ? result.stdout : ""}\n${typeof result.stderr === "string" ? result.stderr : ""}`
+        : typeof result.textContent === "string"
+          ? result.textContent
+          : "";
+  if (output.trim()) {
+    // Expanded plain output renders one page of logical lines plus footer.
+    return countWrappedRows(output.trim(), width, TOOL_PAGE_SIZE) + 3;
+  }
+  if (call.toolName === "fileEdit" || call.toolName === "Edit") {
+    const newContent =
+      typeof call.input.new_string === "string"
+        ? call.input.new_string
+        : typeof call.input.content === "string"
+          ? call.input.content
+          : "";
+    if (newContent.trim()) {
+      return countWrappedRows(newContent, width, TOOL_PAGE_SIZE) + 3;
+    }
+  }
+  if (result && typeof result === "object") {
+    let json = "";
+    try {
+      json = JSON.stringify(result, null, 2) ?? "";
+    } catch {
+      json = "";
+    }
+    if (json) {
+      return countWrappedRows(json, width, TOOL_PAGE_SIZE) + 3;
+    }
+  }
+  return 2;
 }
 
-function buildRenderBlocks(
+function buildRenderBlockSpecs(
   messages: UIFeedMessage[],
+  streamingMessages: StreamingAssistantMessage[],
   toolCalls: ToolCall[],
   cwd: string,
   width: number,
@@ -95,13 +198,15 @@ function buildRenderBlocks(
   onReject: TranscriptViewportProps["onReject"],
   fold: ReturnType<typeof useFoldController>,
   welcome?: ReactNode,
-): RenderBlock[] {
-  const blocks: RenderBlock[] = [];
+): BlockSpec[] {
+  const blocks: BlockSpec[] = [];
+  const focusedId = fold.focusedId;
   if (messages.length === 0 && welcome) {
     blocks.push({
       id: "welcome",
       estimate: 9,
-      element: welcome,
+      signature: [welcome],
+      build: () => welcome,
     });
   }
 
@@ -112,24 +217,26 @@ function buildRenderBlocks(
         blocks.push({
           id: `compaction:${index}`,
           estimate: 2,
-          element: <CompactionMessage notice={message} />,
+          signature: [message],
+          build: () => <CompactionMessage notice={message} />,
         });
       } else if (message.kind === "cmd") {
         blocks.push({
           id: `cmd:${index}`,
           estimate: 3,
-          element: <CommandMessage commandMessage={message} />,
+          signature: [message],
+          build: () => <CommandMessage commandMessage={message} />,
         });
       } else if (message.message.role !== "tool") {
+        const content =
+          typeof message.message.content === "string"
+            ? message.message.content
+            : "";
         blocks.push({
           id: `msg:${index}`,
-          estimate: estimateTextHeight(
-            typeof message.message.content === "string"
-              ? message.message.content
-              : "",
-            width,
-          ),
-          element: <TextMessage wrappedMessage={message} index={index} />,
+          estimate: estimateTextHeight(content, width),
+          signature: [message, index, width],
+          build: () => <TextMessage wrappedMessage={message} index={index} />,
         });
       }
       continue;
@@ -141,11 +248,18 @@ function buildRenderBlocks(
       id: group.id,
       foldId: group.id,
       estimate: 1,
-      element: (
+      signature: [
+        group.id,
+        groupExpanded,
+        focusedId === group.id,
+        width,
+        ...group.entries.map((entry) => entry.call),
+      ],
+      build: () => (
         <ToolGroupRow
           group={group}
           expanded={groupExpanded}
-          focused={fold.focusedId === group.id}
+          focused={focusedId === group.id}
           width={width}
         />
       ),
@@ -163,11 +277,12 @@ function buildRenderBlocks(
         id: `row:${call.requestId}`,
         foldId: toolId,
         estimate: 1,
-        element: (
+        signature: [call, cwd, focusedId === toolId, width],
+        build: () => (
           <ToolSummaryRow
             call={call}
             cwd={cwd}
-            focused={fold.focusedId === toolId}
+            focused={focusedId === toolId}
             width={width}
           />
         ),
@@ -176,17 +291,48 @@ function buildRenderBlocks(
         blocks.push({
           id: `detail:${call.requestId}`,
           estimate: estimateDetailHeight(call, width),
-          element: <ToolDetailBlock call={call} cwd={cwd} />,
+          signature: [call, cwd],
+          build: () => <ToolDetailBlock call={call} cwd={cwd} />,
         });
       }
     }
+  }
+
+  for (let index = 0; index < streamingMessages.length; index += 1) {
+    const streaming = streamingMessages[index];
+    if (!streaming) {
+      continue;
+    }
+    const wrappedMessage: LLMMessage = {
+      kind: "api",
+      status: "streaming",
+      message: { role: "assistant", content: streaming.content },
+      ...(streaming.thinking !== undefined
+        ? { thinking: streaming.thinking }
+        : {}),
+    };
+    const messageIndex = messages.length + index;
+    blocks.push({
+      id: `streaming:${streaming.msgId}`,
+      estimate: estimateTextHeight(streaming.content, width),
+      signature: [
+        streaming.msgId,
+        streaming.content,
+        streaming.thinking,
+        width,
+      ],
+      build: () => (
+        <TextMessage wrappedMessage={wrappedMessage} index={messageIndex} />
+      ),
+    });
   }
 
   for (const call of uncommittedToolCalls(messages, toolCalls)) {
     blocks.push({
       id: `live:${call.requestId}`,
       estimate: call.status === "permission_required" ? 22 : 4,
-      element: (
+      signature: [call, cwd, onApprove, onReject],
+      build: () => (
         <ToolMessage
           toolCall={call}
           cwd={cwd}
@@ -212,6 +358,10 @@ function MeasuredBlock({
 }) {
   const ref = useRef<DOMElement | null>(null);
 
+  // Measure after every committed render of this block. The block only
+  // re-renders when its own props change because it is memoized, so this no
+  // longer re-measures every visible block on unrelated state changes (scroll,
+  // loading spinner, streaming flush).
   useEffect(() => {
     if (ref.current) {
       const { height } = measureElement(ref.current);
@@ -228,6 +378,8 @@ function MeasuredBlock({
   );
 }
 
+const MemoizedMeasuredBlock = memo(MeasuredBlock);
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
@@ -239,8 +391,9 @@ function clamp(value: number, min: number, max: number): number {
  * a known block target. That makes mouse clicks reliable on any visible line
  * (including scrolled-up history) and avoids Ink's immutable <Static> output.
  */
-export function TranscriptViewport({
+export const TranscriptViewport = memo(function TranscriptViewport({
   messages,
+  streamingMessages = [],
   toolCalls,
   cwd,
   width,
@@ -249,17 +402,23 @@ export function TranscriptViewport({
   onApprove,
   onReject,
   welcome,
+  focusTarget,
 }: TranscriptViewportProps) {
   const fold = useFoldController();
+  const appliedFocusNonceRef = useRef(0);
   const heightsRef = useRef(new Map<string, number>());
+  const blockCacheRef = useRef(
+    new Map<string, { signature: unknown[]; block: RenderBlock }>(),
+  );
   const [, setMeasureVersion] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [following, setFollowing] = useState(true);
 
-  const blocks = useMemo(
+  const specs = useMemo(
     () =>
-      buildRenderBlocks(
+      buildRenderBlockSpecs(
         messages,
+        streamingMessages,
         toolCalls,
         cwd,
         width,
@@ -268,8 +427,60 @@ export function TranscriptViewport({
         fold,
         welcome,
       ),
-    [messages, toolCalls, cwd, width, onApprove, onReject, fold, welcome],
+    [
+      messages,
+      streamingMessages,
+      toolCalls,
+      cwd,
+      width,
+      onApprove,
+      onReject,
+      fold,
+      welcome,
+    ],
   );
+
+  // Reuse React elements for blocks whose inputs did not change. Streaming
+  // updates replace the messages array every flush, but only the last block is
+  // actually different; reusing the rest keeps memoized block components from
+  // re-rendering and re-measuring.
+  const blocks = useMemo(() => {
+    const cache = blockCacheRef.current;
+    const nextIds = new Set<string>();
+    const resolved: RenderBlock[] = [];
+    for (const spec of specs) {
+      nextIds.add(spec.id);
+      const cached = cache.get(spec.id);
+      if (cached && sameSignature(cached.signature, spec.signature)) {
+        resolved.push(cached.block);
+        continue;
+      }
+      const block: RenderBlock = {
+        id: spec.id,
+        foldId: spec.foldId,
+        estimate: spec.estimate,
+        element: spec.build(),
+      };
+      cache.set(spec.id, { signature: spec.signature, block });
+      resolved.push(block);
+    }
+    for (const id of [...cache.keys()]) {
+      if (!nextIds.has(id)) {
+        cache.delete(id);
+      }
+    }
+    return resolved;
+  }, [specs]);
+
+  // Drop measurements for blocks that are no longer rendered (e.g. /clear).
+  useEffect(() => {
+    const validIds = new Set(blocks.map((block) => block.id));
+    for (const id of [...heightsRef.current.keys()]) {
+      if (!validIds.has(id)) {
+        heightsRef.current.delete(id);
+      }
+    }
+  }, [blocks]);
 
   const onMeasure = useCallback((id: string, measured: number) => {
     if (heightsRef.current.get(id) === measured) {
@@ -334,13 +545,46 @@ export function TranscriptViewport({
     }
   }, [following, maxScroll, effectiveScroll]);
 
+  useEffect(() => {
+    if (!focusTarget || appliedFocusNonceRef.current === focusTarget.nonce) {
+      return;
+    }
+    const targetIndex = blocks.findIndex(
+      (block) => block.id === focusTarget.blockId,
+    );
+    if (targetIndex === -1) {
+      // The target block may appear after fold expansion renders.
+      return;
+    }
+    appliedFocusNonceRef.current = focusTarget.nonce;
+    const targetOffset = offsets[targetIndex] ?? 0;
+    const next = clamp(
+      targetOffset - Math.floor(contentHeight / 3),
+      0,
+      maxScroll,
+    );
+    if (next >= maxScroll) {
+      setFollowing(true);
+    } else {
+      setFollowing(false);
+    }
+    setScrollTop(next);
+  }, [focusTarget, blocks, offsets, contentHeight, maxScroll]);
+
   const blockAtLine = useCallback(
     (contentLine: number): RenderBlock | undefined => {
-      for (let index = 0; index < blocks.length; index += 1) {
-        const start = offsets[index] ?? 0;
-        const end = start + (heights[index] ?? 1);
-        if (contentLine >= start && contentLine < end) {
-          return blocks[index];
+      let low = 0;
+      let high = blocks.length - 1;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        const start = offsets[mid] ?? 0;
+        const end = start + (heights[mid] ?? 1);
+        if (contentLine < start) {
+          high = mid - 1;
+        } else if (contentLine >= end) {
+          low = mid + 1;
+        } else {
+          return blocks[mid];
         }
       }
       return undefined;
@@ -349,31 +593,32 @@ export function TranscriptViewport({
     [blocks, heights, offsets],
   );
 
-  useInput(
+  useStableInput(
     (input, key) => {
-      if (isMouseSequence(input)) {
-        const click = parseSgrMouse(input);
-        if (!click) {
-          return;
-        }
-        if (click.button === "wheel-up") {
-          scrollBy(-3);
-          return;
-        }
-        if (click.button === "wheel-down") {
-          scrollBy(3);
-          return;
-        }
-        if (click.button !== "left" || click.release || click.motion) {
-          return;
-        }
-        const rowInViewport = click.y - screenTopRow;
-        if (rowInViewport < 0 || rowInViewport >= contentHeight) {
-          return;
-        }
-        const target = blockAtLine(effectiveScroll + rowInViewport);
-        if (target?.foldId) {
-          fold.toggle(target.foldId);
+      const mouseEvents = parseMouseEvents(input);
+      if (mouseEvents.length > 0) {
+        for (const click of mouseEvents) {
+          if (click.button === "wheel-up") {
+            scrollBy(-3);
+          } else if (click.button === "wheel-down") {
+            scrollBy(3);
+          } else if (
+            click.button === "left" &&
+            !click.release &&
+            !click.motion
+          ) {
+            const rowInViewport = click.y - screenTopRow;
+            if (rowInViewport >= 0 && rowInViewport < contentHeight) {
+              const target = blockAtLine(effectiveScroll + rowInViewport);
+              if (target?.foldId) {
+                fold.toggle(target.foldId);
+              } else if (target?.id.startsWith("detail:")) {
+                fold.setActiveTool?.(target.id.slice("detail:".length));
+              } else if (target?.id.startsWith("live:")) {
+                fold.setActiveTool?.(target.id.slice("live:".length));
+              }
+            }
+          }
         }
         return;
       }
@@ -402,9 +647,13 @@ export function TranscriptViewport({
       >
         <Box marginTop={windowTop} flexDirection="column" flexShrink={0}>
           {visibleBlocks.map((block) => (
-            <MeasuredBlock key={block.id} id={block.id} onMeasure={onMeasure}>
+            <MemoizedMeasuredBlock
+              key={block.id}
+              id={block.id}
+              onMeasure={onMeasure}
+            >
               {block.element}
-            </MeasuredBlock>
+            </MemoizedMeasuredBlock>
           ))}
         </Box>
       </Box>
@@ -420,6 +669,6 @@ export function TranscriptViewport({
       ) : null}
     </Box>
   );
-}
+});
 
 export default TranscriptViewport;

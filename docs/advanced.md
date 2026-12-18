@@ -272,12 +272,16 @@ Running bbrs in `packages/server/` produces a system prompt containing both file
 
 ## Memory System
 
-Persistent, file-based memory that allows the agent to retain project-specific knowledge across sessions. Memory is automatically loaded into the system prompt at conversation start.
+Memory is a keyed, content-addressed context system modeled on OpenCode's
+instruction state. It keeps stable context in an epoch baseline and sends only
+keyed updates or removals when files change. It does not maintain a separate
+working-memory frame log and does not expose a `Memory` tool.
 
-Long-term memory continues to use the Markdown files described below.
-Immutable frames are used inside the agent runtime for working and session
-state such as artifacts, evidence, completion outcomes, and context summaries;
-they are not exposed as a cross-session `Memory` tool.
+Project `AGENTS.md` instructions and file-backed memory use the same context
+state. `AGENTS.md` is no longer duplicated into the static system prompt.
+
+See [memory-architecture.md](memory-architecture.md) for the state model,
+persistence, compaction, and fork semantics.
 
 ### Memory Types
 
@@ -294,7 +298,7 @@ Memory files live in a per-project directory under the global config:
 
 ```
 <config_dir>/bbrs/projects/<sanitized-project-path>/memory/
-├── MEMORY.md              # Index (auto-loaded into prompt, max 200 lines)
+├── MEMORY.md
 ├── user_role.md
 ├── feedback_testing.md
 └── project_auth_rewrite.md
@@ -324,10 +328,20 @@ export BBRS_MEMORY_DIR=/custom/path
 
 ### How It Works
 
-1. Agent starts → memory directory resolved from project path
-2. `MEMORY.md` index loaded into system prompt (truncated at 200 lines / 25 KB)
-3. Agent reads/writes memory files using standard Read/Write tools
-4. Agent maintains the `MEMORY.md` index as memories are added or removed
+1. Before a turn, bbrs scans the project's memory directory and hashes every
+   Markdown context source.
+2. Content is stored once in a content-addressed blob store. The session keeps
+   only key-to-hash state.
+3. The first snapshot becomes the session's epoch baseline and is included in
+   the request system context.
+4. Later file edits or deletions append one hidden context notice containing
+   only the changed keys. Unchanged memory consumes no additional tokens.
+5. Compaction creates a new epoch: the current snapshot replaces the old
+   baseline, and old context notices are no longer replayed.
+
+Memory files remain readable and editable with the normal Read/Write/Edit
+tools. There is no automatic `CompleteTask`, evidence requirement, or
+model-managed memory command.
 
 ---
 
@@ -383,10 +397,6 @@ A three-tier automatic compaction strategy that prevents context window overflow
 - At orange pressure, bbrs forces microcompact as a deterministic fallback when an LLM summary failed or its circuit breaker is open. If capacity is still orange, the request is blocked instead of being sent beyond the pressure budget.
 
 - **Emergency** remains the final safety net at `context_window - emergency_buffer` (default: 197,000 tokens). It is always active regardless of config.
-
-### Execution Checkpoints
-
-After direct edits or repeated successful inspections, bbrs attaches a transient checkpoint to the next provider request. It is generated from tool records rather than model narration and is not persisted into the conversation. The checkpoint lists edited files and repeated calls since the last edit, and reminds the model that a source change or static check does not prove runtime behavior or persistence. Because it is rebuilt for every request, compaction cannot erase it.
 
 ### Configuration
 

@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 
 use bbrs_protocol::events::ToolCategory;
 use bbrs_types::presentation::{FileChangeKind, ToolPresentation};
-use bbrs_types::tool::{JsonSchema, ToolResult};
+use bbrs_types::tool::{JsonSchema, ToolResult, ToolResultSemantics};
 
-use crate::diff::build_file_change;
+use crate::diff::{build_file_change, render_model_diff};
 use crate::file_cache::{FileStateCache, update_cache_after_write};
 use crate::{Tool, ToolExecutionOutput};
 
@@ -137,6 +137,25 @@ impl Tool for WriteTool {
         }
     }
 
+    fn result_semantics(&self, _input: &Value, result: &ToolResult) -> ToolResultSemantics {
+        if result.is_error {
+            ToolResultSemantics::Failure
+        } else {
+            ToolResultSemantics::StateChanged
+        }
+    }
+
+    fn invalidate_context_result(&self, input: &Value) {
+        let Some(path) = input.get("file_path").and_then(Value::as_str) else {
+            return;
+        };
+        if let Some(cache) = &self.file_cache
+            && let Ok(mut cache) = cache.write()
+        {
+            cache.remove(Path::new(path));
+        }
+    }
+
     async fn execute_with_follow_up(&self, input: Value) -> ToolExecutionOutput {
         let path = input["file_path"].as_str().map(str::to_string);
         let new_text = input["content"].as_str().map(str::to_string);
@@ -151,7 +170,7 @@ impl Tool for WriteTool {
             }
         });
 
-        let result = self.execute(input).await;
+        let mut result = self.execute(input).await;
         let presentation = match (result.is_error, path, new_text, previous.flatten()) {
             (false, Some(path), Some(new_text), Some((old_text, kind))) => {
                 build_file_change(&path, &old_text, &new_text, kind)
@@ -159,9 +178,18 @@ impl Tool for WriteTool {
             }
             _ => None,
         };
+        if !result.is_error
+            && let Some(change) = presentation
+                .as_ref()
+                .and_then(|presentation| presentation.changes.first())
+        {
+            result.content.push_str("\n\n");
+            result.content.push_str(&render_model_diff(change));
+        }
 
         ToolExecutionOutput {
             result,
+            artifact_content: None,
             follow_up_blocks: Vec::new(),
             presentations: presentation.into_iter().collect(),
         }

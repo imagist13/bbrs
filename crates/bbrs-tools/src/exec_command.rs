@@ -6,10 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use bbrs_config::shell::{resolve_shell, shell_command_builder};
-use bbrs_process::{JobStatus, OutputStream, ProcessManager, ProcessManagerConfig, StartOptions};
+use bbrs_config::shell::resolve_shell;
 use bbrs_protocol::events::ToolCategory;
-use bbrs_types::tool::{JsonSchema, ToolResult};
+use bbrs_sandbox::bbrs::workspace_builder;
+use bbrs_sandbox::{JobStatus, OutputStream, ProcessManager, ProcessManagerConfig, StartOptions};
+use bbrs_types::tool::{JsonSchema, ToolResult, ToolResultSemantics};
 
 use crate::managed_process::{render_foreground_result, render_running, render_terminal};
 use crate::terminal_output::TerminalOutputFilter;
@@ -76,13 +77,27 @@ impl ExecCommandTool {
 
         let hard_timeout_ms = input["max_runtime_ms"].as_u64().map(|value| value.min(MAX_RUNTIME_MS));
         let background = input["background"].as_bool().unwrap_or(false);
+        let wall_time = hard_timeout_ms.map(Duration::from_millis);
+        let mut builder = workspace_builder(&self.cwd, wall_time);
+        for (key, value) in &self.runtime_env {
+            builder = builder.env(key.clone(), value.clone());
+        }
+        let sandbox = match builder.build() {
+            Ok(sandbox) => Arc::new(sandbox),
+            Err(error) => {
+                return ToolResult {
+                    content: format!("Failed to build bbrs OS sandbox: {error}"),
+                    is_error: true,
+                };
+            }
+        };
 
-        let cwd = self.cwd.clone();
-        let mut command_builder = shell_command_builder(&shell, command, false);
-        command_builder.envs(&self.runtime_env).current_dir(&cwd);
-
+        let program = shell.path.to_string_lossy().to_string();
+        let args = shell.derive_exec_args(command, false);
         let job_id = match self.manager.start(
-            command_builder,
+            sandbox,
+            &program,
+            &args,
             StartOptions {
                 hard_timeout: hard_timeout_ms.map(Duration::from_millis),
             },
@@ -90,7 +105,7 @@ impl ExecCommandTool {
             Ok(job_id) => job_id,
             Err(error) => {
                 return ToolResult {
-                    content: format!("Failed to execute command: {error}"),
+                    content: format!("Failed to execute command in bbrs OS sandbox: {error}"),
                     is_error: true,
                 };
             }
@@ -174,7 +189,12 @@ impl Drop for ForegroundCancellation {
         if let Some(job_id) = self.job_id.take()
             && let Err(error) = self.manager.stop(&job_id)
         {
-            tracing::warn!(target: "bbrs_tools::exec_command", %job_id, %error, "failed to cancel foreground command");
+            tracing::warn!(
+                target: "bbrs_tools::exec_command",
+                %job_id,
+                %error,
+                "failed to cancel foreground sandbox command"
+            );
         }
     }
 }
@@ -208,6 +228,8 @@ impl Tool for ExecCommandTool {
          Do not use background mode to wait for an ordinary long-running command.\n\
          - max_runtime_ms is an optional hard process lifetime limit in milliseconds (max 600000). \
          Omit it for normal commands: reaching it terminates the process.\n\
+         - Set verify=true only for a test, build, lint, typecheck, or focused check that validates \
+         workspace changes. A successful verify command clears the pending verification obligation.\n\
          - Shell syntax must match the resolved shell. In PowerShell use `2>$null` and \
          `$env:NAME`, not `/dev/null` or `$NAME`.\n\n\
          # Git safety\n\
@@ -235,6 +257,10 @@ impl Tool for ExecCommandTool {
                 "background": {
                     "type": "boolean",
                     "description": "Start a persistent background job and return a job_id immediately. Omit for normal foreground commands."
+                },
+                "verify": {
+                    "type": "boolean",
+                    "description": "Mark this foreground command as verification for the latest workspace changes."
                 }
             },
             "required": ["cmd"]
@@ -251,6 +277,18 @@ impl Tool for ExecCommandTool {
 
     async fn execute_with_update(&self, input: Value, on_update: Option<ToolUpdateCallback>) -> ToolExecutionOutput {
         self.execute_command(input, on_update).await.into()
+    }
+
+    fn result_semantics(&self, input: &Value, result: &ToolResult) -> ToolResultSemantics {
+        if result.is_error {
+            ToolResultSemantics::Failure
+        } else if input.get("verify").and_then(Value::as_bool) == Some(true)
+            && input.get("background").and_then(Value::as_bool) != Some(true)
+        {
+            ToolResultSemantics::Verification
+        } else {
+            ToolResultSemantics::NewEvidence
+        }
     }
 
     fn category(&self) -> ToolCategory {

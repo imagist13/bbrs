@@ -15,11 +15,19 @@ export class AuthClient {
   }
 
   async status(profile: string): Promise<{ api_key_configured: boolean }> {
-    const output = await this.run(["auth", "status", "--profile", profile], undefined, true);
+    const output = await this.run(
+      ["auth", "status", "--profile", profile],
+      undefined,
+      true,
+    );
     return JSON.parse(output) as { api_key_configured: boolean };
   }
 
-  private async run(args: string[], stdin?: string, captureStdout = false): Promise<string> {
+  private async run(
+    args: string[],
+    stdin?: string,
+    captureStdout = false,
+  ): Promise<string> {
     return await new Promise((resolve, reject) => {
       const child = spawn(this.binary, args, {
         cwd: this.cwd,
@@ -38,7 +46,11 @@ export class AuthClient {
         if (code === 0) {
           resolve(captureStdout ? stdout.trim() : "");
         } else {
-          reject(new Error(stderr.trim() || `bbrs auth exited with code ${String(code)}`));
+          reject(
+            new Error(
+              stderr.trim() || `bbrs auth exited with code ${String(code)}`,
+            ),
+          );
         }
       });
       if (stdin !== undefined) {

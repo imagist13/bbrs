@@ -19,8 +19,11 @@ pub struct AgentsMdFile {
 // ---------------------------------------------------------------------------
 
 const MAX_INCLUDE_DEPTH: u8 = 5;
+const MAX_DESCENDANT_DEPTH: u8 = 8;
+const MAX_DESCENDANT_DIRECTORIES: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[".md", ".txt", ".json", ".yaml", ".yml", ".toml"];
+const IGNORED_DESCENDANT_DIRECTORIES: &[&str] = &[".git", ".bbrs", ".tools", "target", "node_modules", "dist", "build"];
 
 const INSTRUCTION_PREAMBLE: &str = "Codebase and user instructions are shown below. \
 Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any \
@@ -76,6 +79,56 @@ pub fn collect_agents_md(cwd: &str) -> Vec<AgentsMdFile> {
     files
 }
 
+/// Collect ancestor and descendant `AGENTS.md` files in scope for a workspace.
+pub fn collect_workspace_agents_md(cwd: &str) -> Vec<AgentsMdFile> {
+    let root = Path::new(cwd);
+    let mut files = collect_agents_md(cwd);
+    let mut seen: HashSet<PathBuf> = files.iter().map(|file| canonical_key(&file.path)).collect();
+    let mut stack = vec![(root.to_path_buf(), 0u8)];
+    let mut visited_directories = 0usize;
+
+    while let Some((directory, depth)) = stack.pop() {
+        if depth >= MAX_DESCENDANT_DEPTH || visited_directories >= MAX_DESCENDANT_DIRECTORIES {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        visited_directories += 1;
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+
+        for entry in entries.into_iter().rev() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| IGNORED_DESCENDANT_DIRECTORIES.contains(&name))
+                {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if file_type.is_file()
+                && path.file_name().and_then(|name| name.to_str()) == Some("AGENTS.md")
+                && seen.insert(canonical_key(&path))
+                && let Some(file) = read_agents_md(&path, false)
+            {
+                files.push(file);
+            }
+        }
+    }
+    files.sort_by_key(|file| (file.is_global, canonical_key(&file.path)));
+    files
+}
+
 fn read_agents_md(path: &Path, is_global: bool) -> Option<AgentsMdFile> {
     let raw = std::fs::read_to_string(path).ok()?;
     if raw.trim().is_empty() {
@@ -92,6 +145,10 @@ fn read_agents_md(path: &Path, is_global: bool) -> Option<AgentsMdFile> {
         content,
         is_global,
     })
+}
+
+fn canonical_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 // ---------------------------------------------------------------------------

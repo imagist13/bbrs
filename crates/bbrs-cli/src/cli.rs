@@ -34,6 +34,14 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) max_tokens: Option<u32>,
 
+    /// Sampling temperature; overrides project config and BBRS_TEMPERATURE
+    #[arg(long, env = "BBRS_TEMPERATURE")]
+    pub(crate) temperature: Option<f64>,
+
+    /// Nucleus sampling probability; overrides project config and BBRS_TOP_P
+    #[arg(long, env = "BBRS_TOP_P")]
+    pub(crate) top_p: Option<f64>,
+
     /// Thinking mode for providers that support a thinking request object: enabled or disabled
     #[arg(long)]
     pub(crate) thinking: Option<String>,
@@ -71,6 +79,14 @@ pub(crate) struct Cli {
     /// Project directory to load .bbrs.toml from (defaults to CWD)
     #[arg(long)]
     pub(crate) project_dir: Option<PathBuf>,
+
+    /// Run tools in a copied workspace sandbox; changes are not applied automatically
+    #[arg(long)]
+    pub(crate) sandbox: bool,
+
+    /// Persistent directory to create for --sandbox
+    #[arg(long, requires = "sandbox")]
+    pub(crate) sandbox_root: Option<PathBuf>,
 
     // --- Session ---
     /// Resume a previous session
@@ -140,6 +156,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: SkillsAction,
     },
+    /// Inspect and control a workspace sandbox transaction
+    Sandbox {
+        #[command(subcommand)]
+        action: SandboxAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -186,6 +207,33 @@ pub(crate) enum SessionAction {
 pub(crate) enum SkillsAction {
     /// Print skill directory paths and exit
     Path,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SandboxAction {
+    /// Print sandbox status and changed files
+    Status { root: PathBuf },
+    /// Print the candidate unified diff
+    Diff { root: PathBuf },
+    /// Apply all changes or only explicitly selected paths
+    Apply {
+        root: PathBuf,
+        /// Apply even when the current revision has no successful verification
+        #[arg(long)]
+        allow_unverified: bool,
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Run a verification command and bind its result to the current revision
+    Verify {
+        root: PathBuf,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Reset the sandbox workspace to its baseline
+    Reset { root: PathBuf },
+    /// Delete the sandbox transaction without touching the source workspace
+    Discard { root: PathBuf },
 }
 
 #[cfg(test)]

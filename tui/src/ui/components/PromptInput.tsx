@@ -1,18 +1,24 @@
-import { useCallback, useState, useRef, useMemo, useEffect } from "react";
-import { Box, Key, Text, useInput } from "ink";
+import { memo, useCallback, useState, useRef, useMemo, useEffect } from "react";
+import { Box, Key, Text, measureElement, type DOMElement } from "ink";
 import chalk from "chalk";
 
 import { useFileCompletion } from "../hooks/useFileCompletion";
 import { useDoubleKeyPress } from "../hooks/useDoubleKeyPress";
+import { useStableInput } from "../hooks/useStableInput";
 import { getCurrentTheme } from "../theme";
 import { FileSelector } from "./FileSelector";
 import { CommandPalette } from "./CommandPalette";
 import { HelpBar } from "./HelpBar";
 import { openExternalEditor } from "../utils/externalEditor";
-import { isMouseSequence } from "../mouse";
+import { stripMouseSequences } from "../mouse";
 import type { AppState, AppActions } from "../hooks/useAppState";
-import { ALL_COMMANDS, CommandName, COMMANDS_BY_NAME } from "../commands";
+import { ALL_COMMANDS, CommandName, isCommandName } from "../commands";
 import { calculateMentionContext } from "../../mentions/context";
+import { computeVisibleLines } from "../inputWindow";
+import { nextCodePointEnd, previousCodePointStart } from "../textCursor";
+
+/** Maximum rows the prompt box body may occupy before scrolling internally. */
+const MAX_VISIBLE_INPUT_ROWS = 6;
 
 /**
  * ===== PromptInput Component =====
@@ -63,9 +69,16 @@ export interface PromptInputProps {
   onExecuteCommand: (command: CommandName) => Promise<void>;
   /** When false, keyboard input is handled by another mode (e.g. fold navigation). */
   inputActive?: boolean;
+  nativeTextSelection?: boolean;
+  /** Rough output-token estimate for the in-flight stream, if any. */
+  liveOutputTokens?: number;
+  /** Transient status message shown in the help bar (e.g. copied code block). */
+  notice?: string;
+  /** Reports rendered height so the layout can keep bottom chrome measured. */
+  onHeightChange?: (height: number) => void;
 }
 
-export function PromptInput({
+export const PromptInput = memo(function PromptInput({
   placeholder = "Type your prompt",
   onSubmit,
   onExit,
@@ -76,7 +89,13 @@ export function PromptInput({
   actions,
   onExecuteCommand,
   inputActive = true,
+  nativeTextSelection = false,
+  liveOutputTokens = 0,
+  notice,
+  onHeightChange,
 }: PromptInputProps) {
+  const rootRef = useRef<DOMElement | null>(null);
+  const lastReportedHeightRef = useRef(0);
   const [mentionMode, setMentionMode] = useState<boolean>(false);
   const [selectedMentionFileIndex, setSelectedMentionFileIndex] =
     useState<number>(0);
@@ -106,6 +125,19 @@ export function PromptInput({
       }
     };
   }, []);
+
+  // Report height changes (multiline input, mention selector, command palette,
+  // help mode) so the parent layout can shrink the transcript viewport.
+  useEffect(() => {
+    if (!onHeightChange || !rootRef.current) {
+      return;
+    }
+    const { height } = measureElement(rootRef.current);
+    if (height > 0 && height !== lastReportedHeightRef.current) {
+      lastReportedHeightRef.current = height;
+      onHeightChange(height);
+    }
+  });
 
   // Simple counter to trigger React re-renders
   const [, setRenderCounter] = useState(0);
@@ -147,10 +179,9 @@ export function PromptInput({
         // Handle commands that are typed directly (like /clear, /compact, etc.)
         if (trimmed.startsWith("/") && trimmed.length > 1) {
           // Execute command directly if it's a complete command
-          const command = COMMANDS_BY_NAME[trimmed as CommandName]; // Use full command name
-          if (command) {
+          if (isCommandName(trimmed)) {
             isCommand = true;
-            onExecuteCommand(trimmed as CommandName);
+            onExecuteCommand(trimmed);
           }
         }
         if (!isCommand) {
@@ -209,11 +240,14 @@ export function PromptInput({
   }, [updateRefsAndRerender, mentionMode]);
 
   // Use double key press hook for ESC key
-  useDoubleKeyPress((input, key) => !isMouseSequence(input) && key.escape, {
-    windowMs: 500,
-    onDoublePress: handleClearInput,
-    enabled: inputActive && !isAgentExecuting, // Only enable double ESC when agent is not executing
-  });
+  useDoubleKeyPress(
+    (input, key) => stripMouseSequences(input) === input && key.escape,
+    {
+      windowMs: 500,
+      onDoublePress: handleClearInput,
+      enabled: inputActive && !isAgentExecuting, // Only enable double ESC when agent is not executing
+    },
+  );
 
   // Handle double Ctrl+C to exit
   useDoubleKeyPress((input, key) => key.ctrl && input === "c", {
@@ -364,42 +398,39 @@ export function PromptInput({
     const value = valueRef.current;
     const cursorPosition = cursorRef.current;
 
-    let renderedValue = value;
-    let renderedPlaceholder = undefined;
-
-    if (value.length === 0 && placeholder) {
-      // Show placeholder with cursor
-      renderedPlaceholder =
-        chalk.inverse(placeholder[0]) + chalk.grey(placeholder.slice(1));
-    } else if (value.length > 0) {
-      // Show value with cursor
-      renderedValue = "";
-      for (let i = 0; i < value.length; i++) {
-        if (i === cursorPosition && value[i] !== "\n") {
-          renderedValue += chalk.inverse(value[i]);
-        } else {
-          renderedValue += value[i];
-        }
+    if (value.length === 0) {
+      if (!placeholder) {
+        return "";
       }
-
-      // Show cursor at end if no more characters
-      if (cursorPosition >= value.length) {
-        renderedValue += chalk.inverse(" ");
-      }
+      return chalk.inverse(placeholder[0]) + chalk.grey(placeholder.slice(1));
     }
 
-    const finalResult = renderedPlaceholder || renderedValue;
-    return finalResult;
+    if (cursorPosition >= value.length) {
+      return value + chalk.inverse(" ");
+    }
+
+    const cursorEnd = nextCodePointEnd(value, cursorPosition);
+    const cursorChar = value.slice(cursorPosition, cursorEnd);
+    if (cursorChar === "\n") {
+      return value;
+    }
+    return (
+      value.slice(0, cursorPosition) +
+      chalk.inverse(cursorChar) +
+      value.slice(cursorEnd)
+    );
   };
 
   /**
    * Handle all input directly - no TextInput component needed!
    */
-  useInput(
+  useStableInput(
     (input, key) => {
-      // Terminal mouse reports arrive through the same input stream as
-      // keystrokes; never let a click mutate the prompt buffer.
-      if (isMouseSequence(input)) {
+      // Mouse tracking is implemented by emitting escape sequences through
+      // stdin. ConPTY can split or coalesce them, so strip every recognized
+      // report before deciding whether anything is text.
+      const sanitizedInput = stripMouseSequences(input);
+      if (input.length > 0 && sanitizedInput.length === 0) {
         return;
       }
       // Handle command palette navigation when active
@@ -452,7 +483,7 @@ export function PromptInput({
       }
 
       // Handle text input, navigation, and submission
-      processInput(input, key);
+      processInput(sanitizedInput, key);
     },
     { isActive: inputActive },
   );
@@ -516,15 +547,21 @@ export function PromptInput({
       let nextValue = currentValue;
 
       if (key.leftArrow) {
-        nextCursor = Math.max(0, currentCursor - 1);
+        nextCursor = previousCodePointStart(currentValue, currentCursor);
       } else if (key.rightArrow) {
-        nextCursor = Math.min(currentValue.length, currentCursor + 1);
+        nextCursor = nextCodePointEnd(currentValue, currentCursor);
       } else if (key.backspace || key.delete) {
+        // Ink reports both the Backspace key (0x7f) and forward Delete as
+        // `delete`, so both erase the code point before the cursor.
         if (currentCursor > 0) {
+          const deleteStart = previousCodePointStart(
+            currentValue,
+            currentCursor,
+          );
           nextValue =
-            currentValue.slice(0, currentCursor - 1) +
+            currentValue.slice(0, deleteStart) +
             currentValue.slice(currentCursor);
-          nextCursor = currentCursor - 1;
+          nextCursor = deleteStart;
         }
       } else {
         // Text input (including paste chunks)
@@ -573,8 +610,18 @@ export function PromptInput({
     ],
   );
 
+  const inputLines = renderText().split("\n");
+  const cursorLine =
+    valueRef.current.slice(0, cursorRef.current).split("\n").length - 1;
+  const lineWindow = computeVisibleLines(
+    inputLines.length,
+    cursorLine,
+    MAX_VISIBLE_INPUT_ROWS,
+  );
+  const visibleInputLines = inputLines.slice(lineWindow.start, lineWindow.end);
+
   return (
-    <Box width="100%" flexDirection="column">
+    <Box ref={rootRef} width="100%" flexDirection="column">
       {/* Input box */}
       <Box
         flexDirection="column"
@@ -584,15 +631,23 @@ export function PromptInput({
         paddingY={0}
       >
         <Box flexDirection="column" width="100%">
-          {renderText()
-            .split("\n")
-            .map((line: string, idx: number) => {
-              // Render empty lines: Text component doesn't render empty strings by default, need to explicitly render a space
-              if (line.length === 0) {
-                return <Text key={idx}> </Text>;
-              }
-              return <Text key={idx}>{line}</Text>;
-            })}
+          {lineWindow.hiddenAbove > 0 && (
+            <Text dimColor>
+              {`↑ ${lineWindow.hiddenAbove} more line${lineWindow.hiddenAbove === 1 ? "" : "s"}`}
+            </Text>
+          )}
+          {visibleInputLines.map((line: string, idx: number) => {
+            // Render empty lines: Text component doesn't render empty strings by default, need to explicitly render a space
+            if (line.length === 0) {
+              return <Text key={lineWindow.start + idx}> </Text>;
+            }
+            return <Text key={lineWindow.start + idx}>{line}</Text>;
+          })}
+          {lineWindow.hiddenBelow > 0 && (
+            <Text dimColor>
+              {`↓ ${lineWindow.hiddenBelow} more line${lineWindow.hiddenBelow === 1 ? "" : "s"}`}
+            </Text>
+          )}
         </Box>
       </Box>
 
@@ -617,10 +672,36 @@ export function PromptInput({
           approvalMode={state.currentApprovalMode}
           helpMode={helpMode}
           mcp={state.mcp}
-          message={escTips}
+          message={escTips ?? notice}
           tokenUsage={state.tokenUsage}
+          liveOutputTokens={liveOutputTokens}
+          nativeTextSelection={nativeTextSelection}
         />
       )}
     </Box>
+  );
+}, promptInputPropsEqual);
+
+function promptInputPropsEqual(
+  prev: PromptInputProps,
+  next: PromptInputProps,
+): boolean {
+  return (
+    prev.placeholder === next.placeholder &&
+    prev.cwd === next.cwd &&
+    prev.isAgentExecuting === next.isAgentExecuting &&
+    prev.inputActive === next.inputActive &&
+    prev.nativeTextSelection === next.nativeTextSelection &&
+    prev.liveOutputTokens === next.liveOutputTokens &&
+    prev.notice === next.notice &&
+    prev.onSubmit === next.onSubmit &&
+    prev.onExit === next.onExit &&
+    prev.onCycleApprovalMode === next.onCycleApprovalMode &&
+    prev.onExecuteCommand === next.onExecuteCommand &&
+    prev.onHeightChange === next.onHeightChange &&
+    prev.actions.setError === next.actions.setError &&
+    prev.state.currentApprovalMode === next.state.currentApprovalMode &&
+    prev.state.mcp === next.state.mcp &&
+    prev.state.tokenUsage === next.state.tokenUsage
   );
 }

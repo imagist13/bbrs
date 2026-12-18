@@ -1,10 +1,13 @@
 /**
  * Token accounting for the UI.
  *
- * bbrs reports a cumulative session snapshot in `stream_end` (the engine's
- * running total across every LLM call), NOT per-request usage. Each snapshot
- * therefore replaces the previous one. The protocol does not expose current
- * context occupancy, so the UI must not derive one from these numbers.
+ * bbrs reports cumulative session snapshots: `usage` after each completed
+ * model turn and a final `stream_end` snapshot for the whole run (the
+ * engine's running total across every LLM call), NOT per-request usage. Each
+ * snapshot therefore replaces the previous one. While a stream is in flight
+ * the UI may add an estimated output delta, but exact snapshots replace it.
+ * The protocol does not expose current context occupancy, so the UI must not
+ * derive one from these numbers.
  */
 export interface TokenUsageSnapshot {
   inputTokens: number;
@@ -44,7 +47,7 @@ function nonNegative(value: number | undefined): number {
   return Math.round(value);
 }
 
-export function recordTokenUsage(
+export function applyTokenSnapshot(
   current: SessionTokenUsage,
   snapshot: TokenUsageSnapshot,
 ): SessionTokenUsage {
@@ -65,8 +68,54 @@ export function recordTokenUsage(
     cacheReadTokens,
     cacheWriteTokens,
     totalTokens: inputTokens + outputTokens,
-    turns: current.turns + 1,
+    turns: current.turns,
   };
+}
+
+export function recordTokenUsage(
+  current: SessionTokenUsage,
+  snapshot: TokenUsageSnapshot,
+): SessionTokenUsage {
+  const next = applyTokenSnapshot(current, snapshot);
+  if (next === current) {
+    return current;
+  }
+  return { ...next, turns: current.turns + 1 };
+}
+
+function isCjkLike(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x2e80 && codePoint <= 0x9fff) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7af) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xff00 && codePoint <= 0xffef) ||
+    (codePoint >= 0x1f300 && codePoint <= 0x1faff) ||
+    codePoint >= 0x20000
+  );
+}
+
+/**
+ * Rough live output-token estimate used while a stream is still running.
+ * Providers only report exact usage when a model turn finishes, so the UI
+ * shows an approximation until the real snapshot arrives. CJK and emoji
+ * code points count as one token each; other characters average four per
+ * token.
+ */
+export function estimateTokensFromText(text: string): number {
+  if (!text) {
+    return 0;
+  }
+  let wideTokens = 0;
+  let narrowChars = 0;
+  for (const char of text) {
+    const codePoint = char.codePointAt(0) ?? 0;
+    if (isCjkLike(codePoint)) {
+      wideTokens += 1;
+    } else {
+      narrowChars += 1;
+    }
+  }
+  return wideTokens + Math.ceil(narrowChars / 4);
 }
 
 /**

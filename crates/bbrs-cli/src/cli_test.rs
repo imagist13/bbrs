@@ -35,6 +35,15 @@ fn thinking_flags_parse() {
 }
 
 #[test]
+fn sampling_flags_parse() {
+    let cli = Cli::try_parse_from(["bbrs", "--temperature", "0.9", "--top-p", "0.95", "hello"]).unwrap();
+
+    assert_eq!(cli.temperature, Some(0.9));
+    assert_eq!(cli.top_p, Some(0.95));
+    assert_eq!(cli.prompt, vec!["hello"]);
+}
+
+#[test]
 fn deleted_flags_are_rejected() {
     assert!(Cli::try_parse_from(["bbrs", "--config-path"]).is_err());
     assert!(Cli::try_parse_from(["bbrs", "--login"]).is_err());

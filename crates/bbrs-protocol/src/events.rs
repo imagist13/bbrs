@@ -60,6 +60,13 @@ pub enum ProtocolEvent {
         call_id: String,
         reason: String,
     },
+    /// Cumulative session usage reported after each completed model turn.
+    /// Clients can update live counters from this before the run's final
+    /// `stream_end` snapshot arrives.
+    Usage {
+        msg_id: String,
+        usage: Usage,
+    },
     StreamEnd {
         msg_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]

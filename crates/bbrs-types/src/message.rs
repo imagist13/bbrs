@@ -170,6 +170,42 @@ pub struct Message {
     /// such messages cannot anchor a fork.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Distinguishes ordinary conversation from synthetic runtime context.
+    /// Context notices remain part of the agent-visible history but are not
+    /// user messages.
+    #[serde(default, skip_serializing_if = "MessageOrigin::is_conversation")]
+    pub origin: MessageOrigin,
+    /// Machine-readable context delta for replaying historical session state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextNotice>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    #[default]
+    Conversation,
+    Context,
+    RuntimeControl,
+}
+
+impl MessageOrigin {
+    fn is_conversation(&self) -> bool {
+        *self == Self::Conversation
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextNotice {
+    pub epoch: u64,
+    pub changes: Vec<ContextNoticeChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum ContextNoticeChange {
+    Upsert { key: String, scope: String, hash: String },
+    Remove { key: String },
 }
 
 impl Message {
@@ -180,6 +216,8 @@ impl Message {
             content,
             timestamp: None,
             turn_id: None,
+            origin: MessageOrigin::Conversation,
+            context: None,
         }
     }
 
@@ -190,7 +228,14 @@ impl Message {
             content,
             timestamp: Some(Utc::now()),
             turn_id: None,
+            origin: MessageOrigin::Conversation,
+            context: None,
         }
+    }
+
+    pub fn with_origin(mut self, origin: MessageOrigin) -> Self {
+        self.origin = origin;
+        self
     }
 }
 

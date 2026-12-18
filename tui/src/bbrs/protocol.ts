@@ -96,6 +96,7 @@ export type BbrsEvent =
       call_id: string;
       reason: string;
     })
+  | (EventBase<"usage"> & { msg_id: string; usage: Usage })
   | (EventBase<"stream_end"> & { msg_id: string; usage?: Usage })
   | (EventBase<"error"> & {
       msg_id?: string | null;
@@ -124,6 +125,7 @@ const EVENT_TYPES = new Set([
   "tool_output_delta",
   "tool_result",
   "tool_cancelled",
+  "usage",
   "stream_end",
   "error",
   "info",

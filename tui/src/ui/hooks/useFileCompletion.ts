@@ -5,11 +5,14 @@
  * autocomplete suggestions for @mention file paths.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fuzzyMatch } from "../../mentions/fuzzyMatcher";
 import { fileScanner } from "../../mentions/scanner";
 import { FileEntry } from "../../mentions/types";
+
+/** Debounce fuzzy matching so rapid typing does not rescore the whole repo. */
+const QUERY_DEBOUNCE_MS = 80;
 
 export interface UseFileCompletionOptions {
   /**
@@ -93,6 +96,8 @@ export function useFileCompletion(
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scanTrigger, setScanTrigger] = useState(0);
+  const [debouncedQuery, setDebouncedQuery] = useState(query);
+  const forceRefreshRef = useRef(false);
 
   /**
    * Scan files when component mounts or when refresh is called
@@ -103,13 +108,15 @@ export function useFileCompletion(
     }
 
     let cancelled = false;
+    const forceRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
 
     const scanFiles = async () => {
       setIsLoading(true);
       setError(null);
 
       try {
-        const entries = await fileScanner.scan(cwd);
+        const entries = await fileScanner.scan(cwd, { forceRefresh });
         if (!cancelled) {
           setAllFiles(entries);
         }
@@ -132,6 +139,22 @@ export function useFileCompletion(
   }, [cwd, enabled, scanTrigger]);
 
   /**
+   * Debounce query changes; clearing the query applies immediately so closing
+   * the mention context does not wait for the timer.
+   */
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    if (query.length === 0) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(query), QUERY_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, query]);
+
+  /**
    * Perform fuzzy matching on the scanned files
    * Memoized to avoid re-calculating on every render
    *
@@ -142,17 +165,18 @@ export function useFileCompletion(
       return [];
     }
 
-    const matches = fuzzyMatch(query, allFiles);
+    const matches = fuzzyMatch(debouncedQuery, allFiles);
 
     return matches.slice(0, maxResults);
-  }, [enabled, allFiles, query, maxResults]);
+  }, [enabled, allFiles, debouncedQuery, maxResults]);
 
   /**
    * Manual refresh function to re-scan files
    */
-  const refresh = () => {
+  const refresh = useCallback(() => {
+    forceRefreshRef.current = true;
     setScanTrigger((prev) => prev + 1);
-  };
+  }, []);
 
   return {
     suggestions,

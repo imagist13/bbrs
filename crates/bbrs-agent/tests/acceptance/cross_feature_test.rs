@@ -6,6 +6,7 @@ use bbrs_agent::compact::micro::{CLEARED_TOOL_RESULT, microcompact};
 use bbrs_agent::context::{SystemPromptCache, build_system_prompt};
 use bbrs_config::compact::CompactConfig;
 use bbrs_config::file_cache::FileCacheConfig;
+use bbrs_memory::context_memory::{ContextMemory, ContextScope, ContextSource};
 use bbrs_tools::Tool;
 use bbrs_tools::file_cache::FileStateCache;
 use bbrs_tools::read::ReadTool;
@@ -15,22 +16,34 @@ use std::sync::{Arc, RwLock};
 
 #[tokio::test]
 async fn tc_ax_01_multi_feature_collaboration() {
-    // ── Step 1: Setup memory directory with MEMORY.md and an entry ──
+    // ── Step 1: Build keyed context sources ──
     let tmp = tempfile::TempDir::new().unwrap();
-    let mem_dir = tmp.path().join("memory");
-    std::fs::create_dir_all(&mem_dir).unwrap();
-    std::fs::write(
-        mem_dir.join("MEMORY.md"),
-        "- [Preferences](prefs.md) \u{2014} user prefers dark theme\n",
-    )
-    .unwrap();
-    std::fs::write(
-        mem_dir.join("prefs.md"),
-        "The user prefers dark theme and compact layout.\n",
-    )
-    .unwrap();
+    let mut context_memory = ContextMemory::in_memory();
+    context_memory
+        .sync(
+            vec![
+                ContextSource::new(
+                    "memory/MEMORY.md",
+                    ContextScope::Project,
+                    "- [Preferences](prefs.md) — user prefers dark theme\n",
+                )
+                .unwrap(),
+                ContextSource::new(
+                    "memory/prefs.md",
+                    ContextScope::Project,
+                    "The user prefers dark theme and compact layout.\n",
+                )
+                .unwrap(),
+            ],
+            0,
+        )
+        .unwrap();
 
-    // ── Step 2: Build system prompt with memory ──
+    // ── Step 2: Context memory and tool guidance remain separate ──
+    let context_baseline = context_memory.render_initial().unwrap();
+    assert!(context_baseline.contains("prefs.md"));
+    assert!(context_baseline.contains("dark theme"));
+
     let system_prompt = build_system_prompt(
         &mut SystemPromptCache::new(),
         None,
@@ -38,22 +51,12 @@ async fn tc_ax_01_multi_feature_collaboration() {
         "test-model",
         &[],
         None,
-        Some(&mem_dir),
+        None,
         false, // plan_mode_active = false
         false,
     );
 
-    // Assert: system prompt contains memory content
-    assert!(
-        system_prompt.contains("auto memory"),
-        "system prompt should contain memory system display name"
-    );
-    assert!(
-        system_prompt.contains("prefs.md"),
-        "system prompt should reference the memory entry file"
-    );
-
-    // Assert: system prompt contains tool guidance
+    assert!(!system_prompt.contains("auto memory"));
     assert!(
         system_prompt.contains("# Using your tools"),
         "system prompt should contain tool usage guidance heading"

@@ -102,6 +102,7 @@ impl AnthropicWireProjector {
         if let Some(max_tokens) = max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
+        project_sampling(&mut body, compat);
 
         if params.include_model_in_body {
             body["model"] = json!(request.model);
@@ -174,6 +175,7 @@ impl OpenAiProjector {
         if let Some(max_tokens) = max_tokens {
             body[max_tokens_field] = json!(max_tokens);
         }
+        project_sampling(&mut body, compat);
 
         if compat.include_stream_options() {
             body["stream_options"] = json!({ "include_usage": true });
@@ -216,6 +218,15 @@ impl OpenAiProjector {
         preflight_projected_body(WireProvider::OpenAi, &body, tool_count, compat)?;
 
         Ok(body)
+    }
+}
+
+fn project_sampling(body: &mut Value, compat: &ProviderCompat) {
+    if let Some(temperature) = compat.sampling.temperature {
+        body["temperature"] = json!(temperature);
+    }
+    if let Some(top_p) = compat.sampling.top_p {
+        body["top_p"] = json!(top_p);
     }
 }
 

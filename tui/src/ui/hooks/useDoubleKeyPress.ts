@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { useInput } from "ink";
+
+import { useStableInput } from "./useStableInput";
 
 export interface UseDoubleKeyPressOptions {
   windowMs?: number; // default 500ms
@@ -50,7 +51,7 @@ export function useDoubleKeyPress(
     };
   }, []);
 
-  useInput((input, key) => {
+  useStableInput((input, key) => {
     if (keyMatcher(input, key) && enabled) {
       const now = Date.now();
       const last = lastPressRef.current;

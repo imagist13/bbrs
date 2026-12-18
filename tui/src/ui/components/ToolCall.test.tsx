@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render } from "ink-testing-library";
 import { ToolCallView } from "./ToolCallView";
 import { getToolResultView } from "./tool-views";
-import type { ToolCall } from "../../tools/runner.types";
+import type { ToolCall } from "../types";
 
 function make(
   base: Partial<ToolCall> & Pick<ToolCall, "toolName" | "requestId" | "status">,
@@ -105,7 +105,12 @@ describe("ToolCall component", () => {
       },
     });
     const { lastFrame } = render(
-      <ToolCallView call={call} cwd="/test" onApprove={() => undefined} onReject={() => undefined} />,
+      <ToolCallView
+        call={call}
+        cwd="/test"
+        onApprove={() => undefined}
+        onReject={() => undefined}
+      />,
     );
 
     expect(lastFrame()).toContain("Write code");

@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Schema for a tool parameter, in JSON Schema format
@@ -45,6 +46,38 @@ pub struct ToolDef {
 pub struct ToolResult {
     pub content: String,
     pub is_error: bool,
+}
+
+/// The effect a completed tool call had on the model's working state.
+///
+/// This is deliberately independent of the human-readable result text. The
+/// agent loop persists this classification alongside the result artifact so
+/// progress and recovery decisions do not depend on wording or error heuristics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultSemantics {
+    NewEvidence,
+    StateChanged,
+    Verification,
+    NoChange,
+    Failure,
+}
+
+/// Structured evidence produced by a partial or complete file read.
+///
+/// The agent enriches this observation with the immutable result artifact id
+/// after `ReadTool` returns. Coverage is computed by the agent from line
+/// ranges, never by comparing preview text or artifact digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadObservation {
+    pub path: String,
+    pub file_version: String,
+    /// Inclusive 1-based line range. For an empty range, `end_line < start_line`.
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
 }
 
 #[cfg(test)]

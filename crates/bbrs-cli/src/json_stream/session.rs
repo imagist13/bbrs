@@ -46,6 +46,7 @@ pub(crate) async fn run(
         config,
         cwd,
         output.clone(),
+        Vec::new(),
         resume.as_deref(),
         fork_session,
         |_session| {},

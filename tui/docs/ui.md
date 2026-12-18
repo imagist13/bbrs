@@ -122,14 +122,30 @@ The bottom status bar shows:
 
 ## Keyboard Shortcuts
 
-| Shortcut         | Function             |
-| ---------------- | -------------------- |
-| `Ctrl+A`         | Toggle help panel    |
-| `Shift+Tab`      | Cycle approval modes |
-| `Ctrl+C` (twice) | Exit application     |
-| `Option+Enter`   | Insert line break    |
-| `Double Esc`     | Clear input          |
-| `Ctrl+E`         | Open external editor |
+| Shortcut         | Function                                                                 |
+| ---------------- | ------------------------------------------------------------------------ |
+| `Ctrl+A`         | Toggle help panel                                                        |
+| `Shift+Tab`      | Cycle approval modes                                                     |
+| `Ctrl+C` (twice) | Exit application                                                         |
+| `Option+Enter`   | Insert line break                                                        |
+| `Double Esc`     | Clear input                                                              |
+| `Ctrl+E`         | Open external editor                                                     |
+| `Ctrl+T`         | Toggle native text selection (drag and use the terminal's copy shortcut) |
+
+## Selecting and Copying Text
+
+Mouse capture powers wheel scrolling and click-to-toggle tool rows, so it takes
+ordinary drag events away from the terminal. To select text visible in the TUI:
+
+1. Use the wheel or `PgUp`/`PgDn` to bring the desired content into view.
+2. Press `Ctrl+T`. The status bar changes to `selection mode`, and mouse capture
+   is disabled so the terminal can select text normally.
+3. Drag across the text, then use the terminal's copy shortcut (`Ctrl+Shift+C`
+   in Windows Terminal and most Linux terminals, or `Command+C` on macOS).
+4. Press `Ctrl+T` to capture the mouse again.
+
+Many terminals also let `Shift+drag` override mouse capture without entering
+selection mode.
 
 ## Component Architecture
 

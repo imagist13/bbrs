@@ -1,13 +1,14 @@
 import { useCallback, useReducer, useRef } from "react";
 
-import type { ApprovalMode } from "../../config";
-import type { ApprovalPromise } from "../../permissions/permissionRequest";
-import type { LLMMessage, Session } from "../../sessions/types";
-import { wrapAsLLMMessage } from "../../sessions/types";
+import type { ApprovalMode } from "../types";
+import type { ApprovalPromise } from "../types";
+import type { LLMMessage, Session } from "../types";
+import { wrapAsLLMMessage } from "../types";
 import type { UIFeedMessage } from "../types";
-import type { ToolCall } from "../../tools/runner.types";
+import type { ToolCall } from "../types";
 import type { CompactionNotice } from "../compaction";
 import {
+  applyTokenSnapshot,
   EMPTY_TOKEN_USAGE,
   recordTokenUsage as accumulateTokenUsage,
   type SessionTokenUsage,
@@ -20,10 +21,10 @@ import {
   ToolCallRunning,
   ToolCallNonTerminal,
   ToolCallTerminal,
-} from "../../tools/runner.types";
+} from "../types";
 import { formatToolResultMessage } from "../../agent/formatters";
 import { CommandCall } from "../commands";
-import type { MCPServerState } from "../../mcp/client";
+import type { MCPServerState } from "../types";
 
 // Simplified MCP state updates
 function updateMCPServers(
@@ -52,6 +53,21 @@ function updateMCPServers(
 /**
  * Application state managed by the App component.
  */
+/**
+ * In-flight assistant stream kept outside `messages` until completion.
+ *
+ * Streaming deltas arrive many times per second; storing them separately lets
+ * the reducer update only the matching `msgId` and leave the (potentially
+ * large) committed message array untouched.
+ */
+export interface StreamingAssistantMessage {
+  msgId: string;
+  content: string;
+  thinking?: string;
+}
+
+const DEFAULT_STREAMING_ID = "__streaming__";
+
 export type AppState = {
   isLLMGenerating: boolean;
   // Lifecycle: true when OpenAI API is actively streaming content back to us
@@ -64,6 +80,8 @@ export type AppState = {
   // Session data stored separately (not as Session object)
   sessionId: string;
   messages: UIFeedMessage[]; // UI layer manages its own message format
+  /** Assistant replies currently streaming, keyed by protocol msg_id. */
+  streamingMessages: StreamingAssistantMessage[];
   toolCalls: ToolCall[];
 
   /** Error message displayed in UI for critical failures:
@@ -101,8 +119,18 @@ type Action =
       userMessage: string;
     }
   | { type: "SET_GENERATING"; isLLMGenerating: boolean }
-  | { type: "UPDATE_STREAMING_MESSAGE"; content: string }
-  | { type: "COMPLETE_LLM_MESSAGE"; message: LLMMessage }
+  | {
+      type: "UPDATE_STREAMING_MESSAGE";
+      msgId: string;
+      content: string;
+      thinking?: string;
+    }
+  | {
+      type: "COMPLETE_LLM_MESSAGE";
+      msgId?: string;
+      message: LLMMessage;
+    }
+  | { type: "DISCARD_STREAMING_MESSAGE"; msgId: string }
   | { type: "SET_ERROR"; error?: string }
   | { type: "ADD_TOOL_CALL"; toolCall: ToolCallRunning }
   | {
@@ -125,6 +153,7 @@ type Action =
     }
   | { type: "CLEAR_SESSION" }
   | { type: "UPDATE_TOKEN_USAGE"; snapshot: TokenUsageSnapshot }
+  | { type: "SYNC_TOKEN_USAGE"; snapshot: TokenUsageSnapshot }
   | { type: "ADD_COMPACTION_NOTICE"; notice: CompactionNotice }
   | { type: "MCP_SERVER_UPDATE"; payload: MCPServerState };
 
@@ -163,70 +192,60 @@ export function reducer(state: AppState, action: Action): AppState {
       };
 
     case "UPDATE_STREAMING_MESSAGE": {
-      // Update or add assistant message (wrapped form)
-      const messages = [...state.messages];
-      const last = messages[messages.length - 1];
-
-      // Check if last message is an LLM assistant message
-      if (last && last.kind === "api" && last.message.role === "assistant") {
-        // Streaming updates should never arrive for terminal messages
-        // If this happens, it indicates a bug in the message flow logic
-        if (last.status === "error" || last.status === "complete") {
-          throw new Error(
-            `UPDATE_STREAMING_MESSAGE: Cannot update message with terminal status '${last.status}'. This indicates a race condition or bug in message flow.`,
-          );
+      const existing = state.streamingMessages.find(
+        (message) => message.msgId === action.msgId,
+      );
+      if (existing) {
+        const content =
+          action.content.length > 0 ? action.content : existing.content;
+        const thinking =
+          action.thinking !== undefined ? action.thinking : existing.thinking;
+        if (content === existing.content && thinking === existing.thinking) {
+          return state;
         }
-
-        // Update existing assistant streaming message
-        const updated: LLMMessage = {
-          ...last,
-          message: {
-            ...last.message,
-            content: action.content,
-          },
+        const updated: StreamingAssistantMessage = {
+          msgId: existing.msgId,
+          content,
+          ...(thinking !== undefined ? { thinking } : {}),
         };
-        messages[messages.length - 1] = updated;
-      } else {
-        // Add new assistant streaming message
-        const assistant: LLMMessage = {
-          kind: "api",
-          status: "streaming",
-          message: {
-            role: "assistant",
-            content: action.content,
-          },
-        };
-        messages.push(assistant);
+        const streamingMessages = [...state.streamingMessages];
+        streamingMessages[streamingMessages.indexOf(existing)] = updated;
+        return { ...state, streamingMessages };
       }
 
+      const streaming: StreamingAssistantMessage = {
+        msgId: action.msgId,
+        content: action.content,
+        ...(action.thinking !== undefined ? { thinking: action.thinking } : {}),
+      };
       return {
         ...state,
-        messages,
+        streamingMessages: [...state.streamingMessages, streaming],
       };
     }
 
-    case "COMPLETE_LLM_MESSAGE": {
-      const messages = [...state.messages];
-      const lastIndex = messages.length - 1;
-      const last = messages[lastIndex];
-
-      // For assistant messages: replace streaming message with complete one
-      if (action.message.message.role === "assistant") {
-        // Replace if last message is a streaming assistant message
-        if (
-          last &&
-          last.kind === "api" &&
-          last.status === "streaming" &&
-          last.message.role === "assistant"
-        ) {
-          messages[lastIndex] = action.message;
-        } else {
-          // Otherwise append (shouldn't happen in normal flow)
-          messages.push(action.message);
-        }
+    case "DISCARD_STREAMING_MESSAGE": {
+      const streamingMessages = state.streamingMessages.filter(
+        (message) => message.msgId !== action.msgId,
+      );
+      if (streamingMessages.length === state.streamingMessages.length) {
+        return state;
       }
-      // For tool messages: check for duplicates before appending
-      else if (action.message.message.role === "tool") {
+      return { ...state, streamingMessages };
+    }
+
+    case "COMPLETE_LLM_MESSAGE": {
+      const streamingId = action.msgId ?? DEFAULT_STREAMING_ID;
+      const streamingMessages = state.streamingMessages.some(
+        (message) => message.msgId === streamingId,
+      )
+        ? state.streamingMessages.filter(
+            (message) => message.msgId !== streamingId,
+          )
+        : state.streamingMessages;
+      const messages = [...state.messages];
+
+      if (action.message.message.role === "tool") {
         const newToolCallId = action.message.message.tool_call_id;
         const isDuplicate = messages.some(
           (msg) =>
@@ -240,17 +259,14 @@ export function reducer(state: AppState, action: Action): AppState {
             `Duplicate tool message detected for tool_call_id: ${newToolCallId}. This indicates a bug in the tool execution logic.`,
           );
         }
+      }
 
-        messages.push(action.message);
-      }
-      // For other message types: append
-      else {
-        messages.push(action.message);
-      }
+      messages.push(action.message);
 
       return {
         ...state,
         messages,
+        streamingMessages,
       };
     }
 
@@ -455,6 +471,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         messages: [state.messages[state.messages.length - 1]],
+        streamingMessages: [],
         toolCalls: [],
         error: undefined,
         tokenUsage: EMPTY_TOKEN_USAGE,
@@ -471,6 +488,12 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         tokenUsage: accumulateTokenUsage(state.tokenUsage, action.snapshot),
+      };
+
+    case "SYNC_TOKEN_USAGE":
+      return {
+        ...state,
+        tokenUsage: applyTokenSnapshot(state.tokenUsage, action.snapshot),
       };
 
     case "ADD_COMPACTION_NOTICE":
@@ -577,6 +600,7 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
     isLLMGenerating: false,
     sessionId: randomId("session"),
     messages: initialData.messages,
+    streamingMessages: [],
     toolCalls: initialData.toolCalls,
     currentApprovalMode: initialApprovalMode,
     promptToExecute: undefined,
@@ -623,7 +647,9 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
     return currentApprovalModeRef.current;
   }, []);
 
-  // Semantic action functions for common operations
+  // Every callback must run unconditionally during each render. Wrapping
+  // Hooks inside a memo factory skips them on cached renders and corrupts
+  // React's hook order.
   const actions = {
     /**
      * Execute a prompt through the agent loop.
@@ -657,20 +683,36 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
 
     /**
      * Update LLM message (handles both streaming and completion).
+     *
+     * Streaming updates are keyed by the protocol msg_id so the reducer can
+     * update only that in-flight entry instead of copying the message feed.
      */
-    updateLLMMessage: useCallback((message: LLMMessage) => {
+    updateLLMMessage: useCallback((message: LLMMessage, msgId?: string) => {
       const content =
         typeof message.message.content === "string"
           ? message.message.content
           : "";
+      const streamingId = msgId ?? DEFAULT_STREAMING_ID;
 
       if (message.status === "streaming") {
-        // Streaming update
-        dispatch({ type: "UPDATE_STREAMING_MESSAGE", content });
+        dispatch({
+          type: "UPDATE_STREAMING_MESSAGE",
+          msgId: streamingId,
+          content,
+          thinking: message.thinking,
+        });
       } else {
-        // Final completion (complete or error)
-        dispatch({ type: "COMPLETE_LLM_MESSAGE", message });
+        dispatch({
+          type: "COMPLETE_LLM_MESSAGE",
+          msgId: streamingId,
+          message,
+        });
       }
+    }, []),
+
+    /** Drop an in-flight streaming entry without committing a message. */
+    discardStreamingMessage: useCallback((msgId: string) => {
+      dispatch({ type: "DISCARD_STREAMING_MESSAGE", msgId });
     }, []),
 
     /**
@@ -789,6 +831,12 @@ export function useAppState(initialApprovalMode: ApprovalMode = "default") {
      */
     updateTokenUsage: useCallback((snapshot: TokenUsageSnapshot) => {
       dispatch({ type: "UPDATE_TOKEN_USAGE", snapshot });
+    }, []),
+    /**
+     * Apply a mid-run cumulative snapshot without counting a completed turn.
+     */
+    syncTokenUsage: useCallback((snapshot: TokenUsageSnapshot) => {
+      dispatch({ type: "SYNC_TOKEN_USAGE", snapshot });
     }, []),
     addCompactionNotice: useCallback((notice: CompactionNotice) => {
       dispatch({ type: "ADD_COMPACTION_NOTICE", notice });

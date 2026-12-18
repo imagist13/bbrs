@@ -43,6 +43,13 @@ pub(crate) fn resolve_config(cli: &Cli) -> anyhow::Result<Config> {
     };
 
     let mut config = Config::resolve(&cli_args)?;
+    if let Some(temperature) = cli.temperature {
+        config.compat.sampling.temperature = Some(temperature);
+    }
+    if let Some(top_p) = cli.top_p {
+        config.compat.sampling.top_p = Some(top_p);
+    }
+    config.compat.validate_sampling()?;
 
     if let Some(ref level_str) = cli.compaction {
         match level_str.parse::<CompactLevel>() {
@@ -93,11 +100,12 @@ pub(crate) async fn build_engine(
     config: Config,
     cwd: &str,
     output: Arc<dyn OutputSink>,
+    runtime_env: Vec<(String, String)>,
     resume_id: Option<&str>,
     fork_session: bool,
     on_resume: impl FnOnce(&Session),
 ) -> anyhow::Result<BootstrapResult> {
-    let mut agent_bootstrap = AgentBootstrap::new(config, cwd, output);
+    let mut agent_bootstrap = AgentBootstrap::new(config, cwd, output).runtime_env(runtime_env);
 
     if let Some(resume_id) = resume_id {
         let cfg = agent_bootstrap.config();

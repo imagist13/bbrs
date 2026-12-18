@@ -9,7 +9,7 @@ use bbrs_config::compact::CompactConfig;
 use bbrs_providers::{LlmProvider, ProviderError};
 use bbrs_types::compact::{CompactMetadata, CompactTrigger};
 use bbrs_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
-use bbrs_types::message::{ContentBlock, Message, Role, TokenUsage};
+use bbrs_types::message::{ContentBlock, Message, MessageOrigin, Role, TokenUsage};
 use tokio::sync::mpsc;
 
 use super::pressure::soft_threshold;
@@ -180,9 +180,11 @@ pub async fn autocompact(
         serde_json::to_string(&metadata).expect("CompactMetadata serialization cannot fail")
     );
 
-    let boundary_msg = Message::new(Role::User, vec![ContentBlock::Text { text: boundary_text }]);
+    let boundary_msg =
+        Message::new(Role::User, vec![ContentBlock::Text { text: boundary_text }]).with_origin(MessageOrigin::Context);
 
-    let summary_msg = Message::new(Role::User, vec![ContentBlock::Text { text: summary_content }]);
+    let summary_msg = Message::new(Role::User, vec![ContentBlock::Text { text: summary_content }])
+        .with_origin(MessageOrigin::Context);
 
     state.record_success();
 

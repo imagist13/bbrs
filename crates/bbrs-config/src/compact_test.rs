@@ -138,6 +138,8 @@ cache_diagnostics = true
         assert_eq!(back.context_window, 100_000);
         assert_eq!(back.output_reserve, 15_000);
         assert_eq!(back.autocompact_buffer, cfg.autocompact_buffer);
+        assert_eq!(back.working_set_pct, 30);
+        assert_eq!(back.working_set_keep_recent, 2);
     }
 
     #[test]
@@ -145,6 +147,14 @@ cache_diagnostics = true
         let toml_str = r#"autocompact_threshold_pct = 50"#;
         let cfg: CompactConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.autocompact_threshold_pct, Some(50));
+    }
+
+    #[test]
+    fn toml_working_set_pct() {
+        let toml_str = r#"working_set_pct = 45"#;
+        let cfg: CompactConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.working_set_pct, 45);
+        assert_eq!(cfg.context_window, CompactConfig::default().context_window);
     }
 
     #[test]

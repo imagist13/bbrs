@@ -78,6 +78,7 @@ max_tokens = 64000
     #[test]
     fn test_flattened_compat_serializes_to_legacy_toml_keys() {
         let compat = ProviderCompat {
+            sampling: SamplingCompat::default(),
             transport: TransportCompat {
                 openai_api_mode: None,
                 max_tokens_field: Some("max_completion_tokens".to_string()),
@@ -155,6 +156,7 @@ max_tokens = 64000
     fn test_domain_merge_preserves_user_overrides_and_defaults() {
         let defaults = ProviderCompat::openai_defaults();
         let user = ProviderCompat {
+            sampling: SamplingCompat::default(),
             transport: TransportCompat {
                 max_tokens_field: Some("max_completion_tokens".to_string()),
                 api_path: Some("/chat/completions".to_string()),

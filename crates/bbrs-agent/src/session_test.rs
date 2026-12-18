@@ -506,12 +506,19 @@ mod tests {
             cwd: "/tmp".to_string(),
             total_usage: TokenUsage::default(),
             context_state: ContextState::default(),
+            context_memory: bbrs_memory::context_memory::ContextMemoryState::default(),
             messages: vec![Message::new(
                 Role::User,
                 vec![ContentBlock::Text {
                     text: format!("summary for {id}"),
                 }],
             )],
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
         }
     }
 

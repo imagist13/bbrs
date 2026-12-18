@@ -1,5 +1,7 @@
+#[cfg(test)]
 use crate::error::AgentError;
 use crate::stream::StreamOutcome;
+#[cfg(test)]
 use crate::tool_call::{
     DEFAULT_MAX_ALL_ERROR_TOOL_ROUNDS, DEFAULT_MAX_TOOL_CALL_CYCLE_REPETITIONS, ToolCallAllErrorRoundTracker,
     ToolCallCycle, ToolCallCycleTracker, ToolCallFailureFingerprint, ToolCallFailureTracker,
@@ -7,8 +9,11 @@ use crate::tool_call::{
 };
 use bbrs_types::message::StopReason;
 
+#[cfg(test)]
 const EXACT_FAILURE_WARNING_COUNT: usize = 2;
+#[cfg(test)]
 const ALL_ERROR_ROUND_WARNING_COUNT: usize = 3;
+#[cfg(test)]
 const TOOL_CALL_CYCLE_WARNING_REPETITIONS: usize = 2;
 
 pub(crate) enum TurnOutcome {
@@ -34,15 +39,18 @@ impl TurnOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FinalizationReason {
+    #[cfg(test)]
     TurnBudget,
     ToolFailure,
     MaxTokens,
+    #[cfg(test)]
     EmptyFinal,
 }
 
 impl FinalizationReason {
     pub(crate) fn fallback_prompt(self) -> &'static str {
         match self {
+            #[cfg(test)]
             FinalizationReason::TurnBudget => {
                 "Stopped after reaching the turn budget before the model produced a final answer."
             }
@@ -52,6 +60,7 @@ impl FinalizationReason {
             FinalizationReason::MaxTokens => {
                 "The response was cut off by the token limit and could not be completed automatically."
             }
+            #[cfg(test)]
             FinalizationReason::EmptyFinal => "The model finished without visible answer text after one retry.",
         }
     }
@@ -60,17 +69,22 @@ impl FinalizationReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnKind {
     Normal,
+    Convergence,
     Finalization(FinalizationReason),
 }
 
 impl TurnKind {
     pub(crate) fn disable_tools(self) -> bool {
-        matches!(self, Self::Finalization(_))
+        matches!(self, Self::Convergence | Self::Finalization(_))
     }
 
     pub(crate) fn control_prompt(self) -> Option<&'static str> {
         match self {
             Self::Normal => None,
+            Self::Convergence => Some(
+                "Investigation is closed for this response. Tool use is disabled. Produce the current conclusion now: state confirmed findings, unresolved items, and the next concrete action.",
+            ),
+            #[cfg(test)]
             Self::Finalization(FinalizationReason::TurnBudget) => {
                 Some("Do not call any more tools. Use the tool results already provided and give the final answer now.")
             }
@@ -80,6 +94,7 @@ impl TurnKind {
             Self::Finalization(FinalizationReason::MaxTokens) => Some(
                 "The previous response was cut off by the token limit. Finish the answer now. Do not call any tools.",
             ),
+            #[cfg(test)]
             Self::Finalization(FinalizationReason::EmptyFinal) => Some(
                 "The previous assistant response finished without visible answer text. Provide a concise visible answer now. Do not send reasoning only. Do not call any tools.",
             ),
@@ -89,20 +104,26 @@ impl TurnKind {
     pub(crate) fn diagnostic_phase(self) -> &'static str {
         match self {
             Self::Normal => "normal",
+            Self::Convergence => "convergence",
+            #[cfg(test)]
             Self::Finalization(FinalizationReason::TurnBudget) => "turn_budget_finalization",
             Self::Finalization(FinalizationReason::ToolFailure) => "tool_failure_finalization",
             Self::Finalization(FinalizationReason::MaxTokens) => "max_tokens_finalization",
+            #[cfg(test)]
             Self::Finalization(FinalizationReason::EmptyFinal) => "empty_final_retry",
         }
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct TurnTracker {
     count: usize,
     limit: Option<usize>,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl TurnTracker {
     pub(crate) fn new(limit: Option<usize>) -> Self {
         Self { count: 0, limit }
@@ -126,6 +147,8 @@ impl TurnTracker {
 /// tool-call-malformed and tool-call-failure breakers. Keeps the counters and
 /// their thresholds out of the loop body so the main loop has a single stop
 /// decision: [`TurnGuards::after_tool_round`].
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) struct TurnGuards {
     /// Number of counted normal model turns so far.
     turns: TurnTracker,
@@ -139,6 +162,7 @@ pub(crate) struct TurnGuards {
     empty_final_retried: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolLoopWarning {
     ExactFailure {
@@ -156,6 +180,8 @@ pub(crate) enum ToolLoopWarning {
     },
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl ToolLoopWarning {
     pub(crate) fn guidance(self) -> String {
         match self {
@@ -176,6 +202,7 @@ impl ToolLoopWarning {
     }
 }
 
+#[cfg(test)]
 pub(crate) enum TurnGuardAction {
     Continue,
     Warn(ToolLoopWarning),
@@ -183,6 +210,8 @@ pub(crate) enum TurnGuardAction {
     Stop(AgentError),
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl TurnGuards {
     pub(crate) fn new(
         max_turns_per_run: Option<usize>,

@@ -13,7 +13,7 @@ test("FetchResultView renders fetch result with URL", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");
@@ -28,7 +28,7 @@ test("FetchResultView renders markdown content", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");
@@ -37,7 +37,10 @@ test("FetchResultView renders markdown content", () => {
 });
 
 test("FetchResultView truncates long content", () => {
-  const longContent = Array(10).fill(null).map((_, i) => `Line of content ${i}`).join("\n");
+  const longContent = Array(10)
+    .fill(null)
+    .map((_, i) => `Line of content ${i}`)
+    .join("\n");
   const mockResult: FetchSuccess = {
     url: "https://example.com",
     content: longContent,
@@ -45,7 +48,7 @@ test("FetchResultView truncates long content", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");
@@ -63,7 +66,7 @@ test("FetchResultView shows (No content) for empty content", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");
@@ -78,7 +81,7 @@ test("FetchResultView shows (No content) for whitespace-only content", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");
@@ -94,7 +97,7 @@ test("FetchResultView handles exactly 6 lines without truncation", () => {
   };
 
   const { lastFrame } = render(
-    React.createElement(FetchResultView, { result: mockResult })
+    React.createElement(FetchResultView, { result: mockResult }),
   );
 
   expect(lastFrame()).toContain("https://example.com");

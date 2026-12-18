@@ -1,8 +1,8 @@
 import { memo, useEffect, useState } from "react";
 import { Box, Text } from "ink";
 
-import type { PermissionOption } from "../../permissions/types";
-import type { ToolCall as ToolCallType } from "../../tools/runner.types";
+import type { PermissionOption } from "../types";
+import type { ToolCall as ToolCallType } from "../types";
 import { getToolResultView } from "./tool-views";
 import { ToolCallView } from "./ToolCallView";
 import { getCurrentTheme } from "../theme";
@@ -42,7 +42,10 @@ export const ToolMessage = memo(function ToolMessage({
   return (
     <Box flexDirection="row" marginTop={1}>
       <Box marginRight={1}>
-        <ToolSpinner executing={toolCall.status === "executing"} color={color} />
+        <ToolSpinner
+          executing={toolCall.status === "executing"}
+          color={color}
+        />
       </Box>
       <Box flexDirection="column" flexGrow={1}>
         <ToolCallView

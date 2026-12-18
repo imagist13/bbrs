@@ -209,12 +209,7 @@ fn write_then_read_roundtrip() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn plan_instructions_appear_after_memory_before_skills() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let mem_dir = tmp.path().join("memory");
-    std::fs::create_dir_all(&mem_dir).unwrap();
-    std::fs::write(mem_dir.join("MEMORY.md"), "- [A](a.md) \u{2014} test\n").unwrap();
-
+fn plan_instructions_are_included_in_the_system_prompt() {
     let result = build_system_prompt(
         &mut SystemPromptCache::new(),
         None,
@@ -222,20 +217,12 @@ fn plan_instructions_appear_after_memory_before_skills() {
         "test-model",
         &[],
         None,
-        Some(&mem_dir),
+        None,
         true,
         false,
     );
 
-    let memory_pos = result.find("auto memory").expect("memory section should be present");
-    let plan_pos = result
-        .find("# Plan Mode")
-        .expect("plan mode instructions should be present");
-
-    assert!(
-        memory_pos < plan_pos,
-        "memory should appear before plan mode instructions"
-    );
+    assert!(result.contains("# Plan Mode"));
 }
 
 // ---------------------------------------------------------------------------

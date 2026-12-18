@@ -8,9 +8,8 @@ use bbrs_config::config::{Config, McpServerConfig};
 use bbrs_config::shell::{ResolvedShell, resolve_shell_config};
 use bbrs_mcp::manager::McpManager;
 use bbrs_mcp::tool_proxy::register_mcp_tools;
-use bbrs_memory::paths::{ENTRYPOINT_NAME, auto_memory_dir};
-use bbrs_process::{ProcessManager, ProcessManagerConfig};
 use bbrs_providers::{LlmProvider, create_provider};
+use bbrs_sandbox::{ProcessManager, ProcessManagerConfig};
 use bbrs_skills::loader::load_all_skills;
 use bbrs_skills::permissions::SkillPermissionChecker;
 use bbrs_skills::types::SkillMetadata;
@@ -22,13 +21,15 @@ use bbrs_tools::grep::GrepTool;
 use bbrs_tools::managed_process::{ExecOutputTool, ExecStopTool};
 use bbrs_tools::read::ReadTool;
 use bbrs_tools::registry::ToolRegistry;
+use bbrs_tools::todo::TodoWriteTool;
 use bbrs_tools::tool_search::ToolSearchTool;
 use bbrs_tools::view_image::ViewImageTool;
 use bbrs_tools::write::WriteTool;
 use tracing::info;
 
-use crate::agent_memory::CompleteTaskTool;
-use crate::context::{SystemPromptCache, build_system_prompt_with_shell_and_tool_policy};
+use crate::context::{
+    SystemPromptCache, build_cacheable_system_prompt_with_shell_and_tool_policy, build_runtime_context,
+};
 use crate::context_usage::PromptUsage;
 use crate::engine::AgentEngine;
 use crate::output::OutputSink;
@@ -38,6 +39,7 @@ use crate::skill_tool::SkillTool;
 use crate::spawn_tool::SpawnTool;
 use crate::spawner::AgentSpawner;
 use crate::tool_policy::ToolPolicy;
+use crate::tool_runtime::ToolProfile;
 
 /// Result of bootstrapping an agent engine with all features initialized.
 pub struct BootstrapResult {
@@ -75,6 +77,7 @@ pub struct AgentBootstrap {
     resume_session: Option<Session>,
     runtime_env: Vec<(String, String)>,
     tool_policy: ToolPolicy,
+    tool_profile: ToolProfile,
 }
 
 struct BootstrapEnvironment {
@@ -83,7 +86,11 @@ struct BootstrapEnvironment {
 
     // Prompt context.
     resolved_shell: ResolvedShell,
-    memory_dir: Option<PathBuf>,
+}
+
+struct PreparedPrompt {
+    usage: PromptUsage,
+    runtime_context: String,
 }
 
 #[derive(Default)]
@@ -112,6 +119,7 @@ impl AgentBootstrap {
             resume_session: None,
             runtime_env: Vec::new(),
             tool_policy: ToolPolicy::default(),
+            tool_profile: ToolProfile::Coding,
         }
     }
 
@@ -139,6 +147,11 @@ impl AgentBootstrap {
         self
     }
 
+    pub fn tool_profile(mut self, tool_profile: ToolProfile) -> Self {
+        self.tool_profile = tool_profile;
+        self
+    }
+
     /// Add extra directories to scan for skills.
     pub fn extra_skill_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.extra_skill_dirs = dirs;
@@ -153,6 +166,10 @@ impl AgentBootstrap {
     /// Build the fully-initialized engine.
     pub async fn build(mut self) -> Result<BootstrapResult> {
         let workspace = self.resolve_workspace_path();
+        let tool_profile = std::env::var("BBRS_TOOL_PROFILE")
+            .ok()
+            .and_then(|value| ToolProfile::parse(&value))
+            .unwrap_or(self.tool_profile);
         let provider = self.resolve_provider();
         let environment = self.resolve_environment(workspace)?;
         let mut registry = self.build_builtin_registry(&environment.workspace);
@@ -161,7 +178,7 @@ impl AgentBootstrap {
         let mcp = self.connect_mcp(&mut registry, &builtin_names).await;
 
         let skills = self.load_skills(&environment.workspace, mcp.manager.as_deref()).await;
-        let prompt_usage = self.configure_system_prompt(&environment, &skills);
+        let prompt = self.configure_system_prompt(&environment, &skills, tool_profile);
 
         self.register_agent_tools(&mut registry, &provider, &environment.workspace, skills);
         let plan_active_flag = self.register_plan_tools(&mut registry);
@@ -174,7 +191,8 @@ impl AgentBootstrap {
             registry,
             plan_active_flag,
             environment.workspace,
-            prompt_usage,
+            prompt,
+            tool_profile,
         );
 
         Ok(BootstrapResult {
@@ -198,7 +216,6 @@ impl AgentBootstrap {
     fn resolve_environment(&self, workspace_path: PathBuf) -> Result<BootstrapEnvironment> {
         Ok(BootstrapEnvironment {
             resolved_shell: resolve_shell_config(&self.config.shell)?,
-            memory_dir: auto_memory_dir(&workspace_path),
             workspace: workspace_path,
         })
     }
@@ -224,6 +241,7 @@ impl AgentBootstrap {
         registry.register(Box::new(ExecStopTool::new(process_manager)));
         registry.register(Box::new(GrepTool::new(workspace_path.to_path_buf())));
         registry.register(Box::new(GlobTool::new(workspace_path.to_path_buf())));
+        registry.register(Box::new(TodoWriteTool::new()));
         registry.register(Box::new(ViewImageTool::new()));
 
         registry
@@ -279,10 +297,16 @@ impl AgentBootstrap {
         load_all_skills(workspace, &self.extra_skill_dirs, false, mcp_manager).await
     }
 
-    fn configure_system_prompt(&mut self, environment: &BootstrapEnvironment, skills: &[SkillMetadata]) -> PromptUsage {
+    fn configure_system_prompt(
+        &mut self,
+        environment: &BootstrapEnvironment,
+        skills: &[SkillMetadata],
+        tool_profile: ToolProfile,
+    ) -> PreparedPrompt {
         let mut prompt_cache = SystemPromptCache::new();
         let workspace = self.workspace.to_string_lossy();
-        let system_prompt = build_system_prompt_with_shell_and_tool_policy(
+        let prompt_tool_policy = tool_profile.effective_policy(&self.tool_policy);
+        let system_prompt = build_cacheable_system_prompt_with_shell_and_tool_policy(
             &mut prompt_cache,
             self.config.system_prompt.as_deref(),
             &workspace,
@@ -290,39 +314,24 @@ impl AgentBootstrap {
             &environment.resolved_shell,
             skills,
             None,
-            environment.memory_dir.as_deref(),
+            None,
             false,
             self.config.compact.toon,
-            &self.tool_policy,
+            &prompt_tool_policy,
         );
-        let memory_prompt = prompt_cache.sections.get("memory").map(String::as_str);
         let skills_prompt = prompt_cache.sections.get("skills").map(String::as_str);
-        let memory_files = if memory_prompt.is_some() {
-            environment
-                .memory_dir
-                .as_ref()
-                .map(|directory| directory.join(ENTRYPOINT_NAME))
-                .filter(|path| path.is_file())
-                .map(|path| path.display().to_string())
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
         let visible_skills = skills
             .iter()
-            .filter(|skill| self.tool_policy.allows("Skill") && !skill.disable_model_invocation)
+            .filter(|skill| prompt_tool_policy.allows("Skill") && !skill.disable_model_invocation)
             .map(|skill| skill.name.clone())
             .collect();
-        let prompt_usage = PromptUsage::from_sections(
-            &system_prompt,
-            memory_prompt,
-            skills_prompt,
-            memory_files,
-            visible_skills,
-        );
+        let prompt_usage = PromptUsage::from_sections(&system_prompt, None, skills_prompt, Vec::new(), visible_skills);
+        let runtime_context = build_runtime_context(&workspace);
         self.config.system_prompt = Some(system_prompt);
-        prompt_usage
+        PreparedPrompt {
+            usage: prompt_usage,
+            runtime_context,
+        }
     }
 
     fn register_agent_tools(
@@ -342,7 +351,6 @@ impl AgentBootstrap {
             self.workspace.to_path_buf(),
             skill_checker,
         )));
-        registry.register(Box::new(CompleteTaskTool));
 
         let spawner = AgentSpawner::new_with_env(
             Arc::clone(provider),
@@ -376,7 +384,8 @@ impl AgentBootstrap {
         registry: ToolRegistry,
         plan_active_flag: Arc<AtomicBool>,
         workspace: PathBuf,
-        prompt_usage: PromptUsage,
+        prompt: PreparedPrompt,
+        tool_profile: ToolProfile,
     ) -> AgentEngine {
         let runtime_env = self.runtime_env.clone();
         let mut engine = if let Some(session) = self.resume_session {
@@ -394,7 +403,9 @@ impl AgentBootstrap {
         };
         engine.set_plan_active_flag(plan_active_flag);
         engine.set_tool_policy(self.tool_policy);
-        engine.set_prompt_usage(prompt_usage);
+        engine.set_tool_profile(tool_profile);
+        engine.set_prompt_usage(prompt.usage);
+        engine.set_runtime_context(prompt.runtime_context);
         engine
     }
 }

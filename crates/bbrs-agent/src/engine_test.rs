@@ -53,6 +53,13 @@ mod tests_set_config {
             system_prompt: String::new(),
             reasoning_effort: None,
             messages: vec![],
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -62,12 +69,20 @@ mod tests_set_config {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -432,6 +447,13 @@ mod tests_phase6 {
             system_prompt: String::new(),
             reasoning_effort: None,
             messages: vec![],
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -441,12 +463,20 @@ mod tests_phase6 {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, allow_list.clone()))),
             allow_list,
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -720,6 +750,13 @@ mod tests_compact {
             system_prompt: String::new(),
             reasoning_effort: None,
             messages,
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -729,12 +766,20 @@ mod tests_compact {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output,
             approval_manager: None,
             protocol_writer: None,
@@ -962,7 +1007,14 @@ mod tests_compact {
             cwd: "/tmp".into(),
             total_usage: TokenUsage::default(),
             context_state,
+            context_memory: bbrs_memory::context_memory::ContextMemoryState::default(),
             messages: Vec::new(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
         };
         let provider: Arc<dyn LlmProvider> = Arc::new(NullProvider);
 
@@ -1180,38 +1232,58 @@ mod tests_compact {
         assert!(engine.run_compaction().await.is_ok());
     }
 
-    // -- Microcompact runs when count trigger fires --
-
     #[tokio::test]
-    async fn microcompact_clears_old_results() {
-        // 12 tool results with keep_recent=3 (threshold=6) → should clear 9
+    async fn working_set_projection_externalizes_old_results_without_mutating_history() {
+        let large_result = "x".repeat(32_000);
         let mut messages = Vec::new();
         for i in 0..12 {
             let id = format!("t{i}");
             messages.push(tool_use_msg(&id, "Read"));
-            messages.push(tool_result_msg(&id, &format!("data-{i}")));
+            messages.push(tool_result_msg(&id, &format!("{i:02}{large_result}")));
         }
 
         let config = CompactConfig {
-            micro_keep_recent: 3,
+            working_set_pct: 1,
+            working_set_keep_recent: 3,
             ..Default::default()
         };
         let state = CompactState::new();
 
         let mut engine = make_compact_engine(config, state, messages);
+        engine
+            .execution_log
+            .import_legacy(&engine.messages, &mut engine.artifacts);
         engine.context_state.replace_with_provider_usage(1_000);
         engine.sync_compact_watermark();
-        engine.run_compaction().await.unwrap();
+        let projected = engine.project_context("", &[]);
 
-        // Last 3 tool results should be preserved
-        let cleared_count = engine
-            .messages
+        let externalized_count = projected
             .iter()
-            .flat_map(|m| &m.content)
-            .filter(|b| matches!(b, ContentBlock::ToolResult { content, .. } if content == "[Tool result cleared]"))
+            .flat_map(|message| &message.content)
+            .filter(|block| {
+                matches!(
+                    block,
+                    ContentBlock::ToolResult { content, .. }
+                        if content.starts_with("[Tool result externalized.")
+                )
+            })
             .count();
 
-        assert_eq!(cleared_count, 9);
+        assert_eq!(externalized_count, 9);
+        assert_eq!(engine.messages.len(), 24);
+        let retained_history_count = engine
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter(|block| {
+                matches!(
+                    block,
+                    ContentBlock::ToolResult { content, .. } if content.len() > 32_000
+                )
+            })
+            .count();
+
+        assert_eq!(retained_history_count, 12);
         assert_eq!(engine.context_state.microcompact_count, 1);
         assert_eq!(engine.context_state.context_usage, 1_000);
         assert_eq!(engine.compact_state.last_input_tokens, 1_000);
@@ -1219,12 +1291,13 @@ mod tests_compact {
     }
 
     #[tokio::test]
-    async fn microcompact_does_not_lower_the_emergency_watermark() {
+    async fn emergency_limit_preserves_history_and_provider_watermark() {
+        let large_result = "x".repeat(4_000);
         let mut messages = Vec::new();
         for i in 0..3 {
             let id = format!("t{i}");
             messages.push(tool_use_msg(&id, "Read"));
-            messages.push(tool_result_msg(&id, &"x".repeat(4_000)));
+            messages.push(tool_result_msg(&id, &large_result));
         }
 
         let config = CompactConfig {
@@ -1239,28 +1312,31 @@ mod tests_compact {
         state.consecutive_failures = 3;
 
         let mut engine = make_compact_engine(config, state, messages);
+        engine
+            .execution_log
+            .import_legacy(&engine.messages, &mut engine.artifacts);
         engine.context_state.replace_with_provider_usage(198_000);
         engine.sync_compact_watermark();
 
         let result = engine.run_compaction().await;
 
         assert!(matches!(result, Err(super::AgentError::ContextTooLong { .. })));
-        let cleared_count = engine
+        let unchanged_count = engine
             .messages
             .iter()
             .flat_map(|message| &message.content)
             .filter(|block| {
                 matches!(
                     block,
-                    ContentBlock::ToolResult { content, .. } if content == "[Tool result cleared]"
+                    ContentBlock::ToolResult { content, .. } if content == &large_result
                 )
             })
             .count();
-        assert_eq!(cleared_count, 2);
-        assert_eq!(engine.context_state.microcompact_count, 1);
+        assert_eq!(unchanged_count, 3);
+        assert_eq!(engine.context_state.microcompact_count, 0);
         assert_eq!(engine.context_state.context_usage, 198_000);
         assert_eq!(engine.compact_state.last_input_tokens, 198_000);
-        assert_eq!(engine.context_state.source, ContextUsageSource::LocalProjected);
+        assert_eq!(engine.context_state.source, ContextUsageSource::ProviderExact);
     }
 
     #[tokio::test]
@@ -1482,6 +1558,13 @@ mod tests_plan_mode {
             system_prompt: String::new(),
             reasoning_effort: None,
             messages: vec![],
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -1491,12 +1574,20 @@ mod tests_plan_mode {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, allow_list.clone()))),
             allow_list,
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -1705,6 +1796,13 @@ mod tests_handle_command {
             system_prompt: String::new(),
             reasoning_effort: None,
             messages: vec![],
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: String::new(),
             pending_turn_id: None,
@@ -1714,12 +1812,20 @@ mod tests_handle_command {
             max_tool_call_failure_turns: 3,
             tools: ToolRegistry::new(),
             tool_policy: Default::default(),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -2056,8 +2162,8 @@ mod tests_handle_command {
             message.content.iter().any(|block| {
                 matches!(
                     block,
-                    ContentBlock::ToolResult { content, is_error: true, .. }
-                        if content.contains("same tool call has failed 2/3 times")
+                    ContentBlock::Text { text }
+                        if text.contains("same tool call has failed 2/3 times")
                 )
             })
         }));
@@ -2130,6 +2236,9 @@ mod tests_handle_command {
                 },
             }],
         ));
+        engine
+            .execution_log
+            .import_legacy(&engine.messages, &mut engine.artifacts);
 
         let request = engine.build_request(TurnKind::Normal);
 
@@ -2154,6 +2263,9 @@ mod tests_handle_command {
                 },
             ],
         ));
+        engine
+            .execution_log
+            .import_legacy(&engine.messages, &mut engine.artifacts);
         engine.model = "text-only-model".to_owned();
         engine.compat.image_input = Some(ImageInputCapability::Unsupported);
 
@@ -2198,6 +2310,9 @@ mod tests_handle_command {
                 },
             }],
         ));
+        engine
+            .execution_log
+            .import_legacy(&engine.messages, &mut engine.artifacts);
 
         let request = engine.build_request(TurnKind::Normal);
 
@@ -2734,6 +2849,13 @@ mod tests_tool_policy_enforcement {
             model: "test-model".to_string(),
             reasoning_effort: None,
             messages: Vec::new(),
+            execution_log: Default::default(),
+            artifacts: Default::default(),
+            context_policy: Default::default(),
+            run_state: None,
+            todo_list: Default::default(),
+            verification_pending: false,
+            edit_journal: None,
             total_usage: Default::default(),
             msg_id: "test-message".to_string(),
             pending_turn_id: None,
@@ -2744,12 +2866,20 @@ mod tests_tool_policy_enforcement {
             max_tool_call_failure_turns: 3,
             tools,
             tool_policy: ToolPolicy::allow_only(["Read"]),
+            tool_profile: crate::tool_runtime::ToolProfile::Full,
+            active_tools: Default::default(),
+            background_jobs: Default::default(),
             confirmer: Arc::new(Mutex::new(ToolConfirmer::new(true, vec![]))),
             allow_list: vec![],
             hooks: None,
             session_manager: None,
             current_session: None,
-            memory: crate::agent_memory::AgentMemory::in_memory(),
+            memory: bbrs_memory::context_memory::ContextMemory::in_memory(),
+            memory_directory: None,
+            memory_workspace: std::path::PathBuf::new(),
+            instructions_epoch: None,
+            context_baseline: String::new(),
+            runtime_context: String::new(),
             output: Arc::new(NullOutput),
             approval_manager: None,
             protocol_writer: None,
@@ -2812,7 +2942,7 @@ mod tests_tool_policy_enforcement {
         let mut engine = make_engine(Arc::clone(&read_executions), Arc::clone(&exec_executions));
         let calls = vec![tool_use("denied", "ExecCommand"), tool_use("allowed", "Read")];
 
-        let output = engine.execute_tool_round(&calls).await.unwrap();
+        let output = engine.execute_tool_round(&calls, &Default::default()).await.unwrap();
 
         assert_eq!(exec_executions.load(Ordering::SeqCst), 0);
         assert_eq!(read_executions.load(Ordering::SeqCst), 1);
@@ -2824,7 +2954,6 @@ mod tests_tool_policy_enforcement {
             &output.tool_results[1],
             ContentBlock::ToolResult { is_error: false, .. }
         ));
-        assert!(!output.all_tool_results_error);
-        assert!(output.tool_call_failure_fingerprint.is_some());
+        assert!(!output.all_tool_calls_malformed);
     }
 }

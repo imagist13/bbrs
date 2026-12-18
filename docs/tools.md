@@ -12,6 +12,7 @@ The agent includes a core local tool suite and agent-level helpers. The LLM auto
 | **ExecStop** | Stop a managed command and its children | Yes |
 | **Grep** | Regex search file contents (via ripgrep) | Yes |
 | **Glob** | Find files by pattern matching | Yes |
+| **TodoWrite** | Publish the explicit task plan and statuses | No |
 | **ViewImage** | Load a local JPEG, PNG, GIF, or WebP image for model inspection | Yes |
 | **Spawn** | Spawn sub-agents for parallel tasks | No |
 | **ToolSearch** | Load schemas for deferred tools | Yes |
@@ -54,6 +55,8 @@ Execute a shell command and return the result.
 - `background: true` is only for processes the user explicitly wants to keep
   running. It returns a `job_id` immediately for use with `ExecOutput` and
   `ExecStop`.
+- `verify: true` marks a successful foreground test, build, lint, typecheck,
+  or focused check as verification for the latest workspace edits.
 
 ## ExecOutput
 
@@ -78,6 +81,10 @@ Search file contents with regular expressions.
 - Uses `rg` (ripgrep) when available, falls back to `grep -rn`
 - Supports glob filtering and case-insensitive search
 - Results limited to 250 lines
+- Results above 12 KB are presented to the model as a bounded hit summary with
+  match/file counts and source-first representative lines; tests and fixtures
+  are ranked after implementation files. The complete retained output stays in
+  the artifact store instead of being resent on every model turn
 
 ## Glob
 
@@ -86,6 +93,19 @@ Find files matching a glob pattern.
 - Standard glob patterns (e.g., `**/*.rs`)
 - Results sorted by modification time (newest first)
 - Returns up to 100 files
+
+## TodoWrite
+
+Publish or replace the explicit plan for the current request.
+
+- Each item has `content` and a status of `pending`, `in_progress`,
+  `completed`, or `blocked`; at most one item may be `in_progress`.
+- The list is stored in the session and injected as current runtime context,
+  so it survives compaction and resume.
+- Pending or in-progress items prevent a premature final response once. The
+  runtime injects a completion guard and lets the model continue in the same
+  run without asking the user to confirm again.
+- A blocked item records a concrete blocker and does not count as unfinished.
 
 ## ViewImage
 

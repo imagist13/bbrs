@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use bbrs_protocol::events::ToolCategory;
-use bbrs_types::tool::{JsonSchema, ToolResult};
+use bbrs_types::tool::{JsonSchema, ToolResult, ToolResultSemantics};
 
 use crate::Tool;
 
@@ -129,6 +129,16 @@ impl Tool for GlobTool {
         ToolResult {
             content: result.join("\n"),
             is_error: false,
+        }
+    }
+
+    fn result_semantics(&self, _input: &Value, result: &ToolResult) -> ToolResultSemantics {
+        if result.is_error {
+            ToolResultSemantics::Failure
+        } else if result.content.contains("No files matched the pattern") {
+            ToolResultSemantics::NoChange
+        } else {
+            ToolResultSemantics::NewEvidence
         }
     }
 

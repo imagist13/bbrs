@@ -2,10 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bbrs_process::CommandRunner;
 use serde::{Deserialize, Serialize};
 
-use crate::shell::{default_shell, shell_command_builder};
+use crate::shell::default_shell;
 
 /// Hook system configuration
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -257,21 +256,23 @@ async fn run_hook_command(
         "hook executing"
     );
 
-    let mut command_builder = shell_command_builder(&shell, &interpolated, false);
-    command_builder.envs(env_vars).current_dir(cwd);
+    let args = shell.derive_exec_args(&interpolated, false);
+    let env = env_vars
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<Vec<_>>();
 
-    match CommandRunner::new(command_builder).timeout(timeout).run().await {
+    match bbrs_sandbox::bbrs::run_workspace_command(cwd, &shell.path.to_string_lossy(), &args, &env, Some(timeout))
+        .await
+    {
         Ok(result) if result.timed_out => Err(HookError::Timeout {
             timeout_ms,
             output: combine_output(&result.stdout, &result.stderr),
         }),
-        Ok(result) => {
-            let exit_code = result.exit_code.unwrap_or(-1);
-            Ok(HookResult {
-                success: exit_code == 0,
-                output: combine_output(&result.stdout, &result.stderr),
-            })
-        }
+        Ok(result) => Ok(HookResult {
+            success: result.exit_code == Some(0),
+            output: combine_output(&result.stdout, &result.stderr),
+        }),
         Err(e) => Err(HookError::ExecutionFailed(e.to_string())),
     }
 }

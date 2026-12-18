@@ -46,26 +46,32 @@ mod tests {
 
     #[tokio::test]
     async fn shell_command_runs_echo() {
-        let output = shell_command("echo hello").await.expect("shell_command failed");
+        let cwd = tempfile::tempdir().expect("temp directory");
+        let shell = default_shell();
+        let output = run_shell(&shell, "echo hello", cwd.path(), Vec::new())
+            .await
+            .expect("shell_command failed");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("hello"));
     }
 
     #[tokio::test]
     async fn shell_command_builder_allows_env_and_cwd() {
-        let tmp = std::env::temp_dir();
+        let tmp = tempfile::tempdir().expect("temp directory");
         let shell = default_shell();
         let cmd_str = match shell.kind {
             ShellKind::PowerShell => "Write-Output $env:MY_VAR",
             ShellKind::Cmd => "echo %MY_VAR%",
             ShellKind::Bash | ShellKind::Zsh | ShellKind::Sh => "echo $MY_VAR",
         };
-        let output = shell_command_builder(&shell, cmd_str, false)
-            .env("MY_VAR", "test_value")
-            .current_dir(&tmp)
-            .output()
-            .await
-            .expect("builder failed");
+        let output = run_shell(
+            &shell,
+            cmd_str,
+            tmp.path(),
+            vec![("MY_VAR".to_string(), "test_value".to_string())],
+        )
+        .await
+        .expect("builder failed");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("test_value"));
     }
@@ -76,15 +82,15 @@ mod tests {
         let shell = ResolvedShell::new(ShellKind::PowerShell, PathBuf::from("powershell.exe"));
         let script = r#"cmd /c "echo native_stderr_probe 1>&2 & exit /b 0" 2>&1 | Select-Object -First 5"#;
 
-        let output = shell_command_builder(&shell, script, false)
-            .output()
+        let cwd = tempfile::tempdir().expect("temp directory");
+        let output = run_shell(&shell, script, cwd.path(), Vec::new())
             .await
             .expect("PowerShell command should start");
 
         assert!(
-            output.status.success(),
+            output.exit_code == Some(0),
             "native stderr from a successful command must not fail the wrapper; status={:?}, stderr={}",
-            output.status,
+            output.exit_code,
             String::from_utf8_lossy(&output.stderr)
         );
         let combined = format!(
@@ -94,17 +100,15 @@ mod tests {
         );
         assert!(combined.contains("native_stderr_probe"), "output was: {combined}");
 
-        let native_failure = shell_command_builder(&shell, r#"cmd /c "exit /b 7""#, false)
-            .output()
+        let native_failure = run_shell(&shell, r#"cmd /c "exit /b 7""#, cwd.path(), Vec::new())
             .await
             .expect("PowerShell command should start");
-        assert_eq!(native_failure.status.code(), Some(7));
+        assert_eq!(native_failure.exit_code, Some(7));
 
-        let powershell_failure = shell_command_builder(&shell, "Write-Error 'powershell_failure_probe'", false)
-            .output()
+        let powershell_failure = run_shell(&shell, "Write-Error 'powershell_failure_probe'", cwd.path(), Vec::new())
             .await
             .expect("PowerShell command should start");
-        assert_eq!(powershell_failure.status.code(), Some(1));
+        assert_eq!(powershell_failure.exit_code, Some(1));
     }
 
     #[cfg(windows)]
@@ -117,12 +121,28 @@ mod tests {
             ShellKind::Bash | ShellKind::Zsh | ShellKind::Sh => "printf '%s' \"$PYTHONIOENCODING\"",
         };
 
-        let output = shell_command_builder(&shell, command, false)
-            .output()
+        let cwd = tempfile::tempdir().expect("temp directory");
+        let output = run_shell(&shell, command, cwd.path(), Vec::new())
             .await
             .expect("shell failed");
-        let expected = std::env::var("PYTHONIOENCODING").unwrap_or_else(|_| "utf-8".to_string());
 
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "utf-8");
+    }
+
+    async fn run_shell(
+        shell: &ResolvedShell,
+        command: &str,
+        cwd: &Path,
+        env: Vec<(String, String)>,
+    ) -> Result<bbrs_sandbox::bbrs::WorkspaceCommandResult, bbrs_sandbox::ProcessError> {
+        let args = shell.derive_exec_args(command, false);
+        bbrs_sandbox::bbrs::run_workspace_command(
+            cwd,
+            &shell.path.to_string_lossy(),
+            &args,
+            &env,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await
     }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ToolCallSuccess } from "../tools/runner.types";
+import type { ToolCallSuccess } from "./types";
 import { summarizeToolCall } from "./toolSummary";
 
 function success(

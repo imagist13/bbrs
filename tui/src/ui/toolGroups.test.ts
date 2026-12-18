@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { LLMMessage } from "../sessions/types";
-import type { ToolCallSuccess } from "../tools/runner.types";
+import type { LLMMessage } from "./types";
+import type { ToolCallSuccess } from "./types";
 import type { UIFeedMessage } from "./types";
 import {
   buildTranscriptParts,

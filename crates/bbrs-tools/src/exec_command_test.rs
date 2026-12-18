@@ -5,7 +5,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use bbrs_process::{ProcessManager, ProcessManagerConfig};
+    use bbrs_sandbox::{JobStatus, ProcessManager, ProcessManagerConfig};
     use serde_json::json;
 
     #[tokio::test]
@@ -93,7 +93,7 @@ mod tests {
             .output(job_id, Some(0), std::time::Duration::ZERO)
             .await
             .expect("job should remain observable");
-        assert_eq!(snapshot.status, bbrs_process::JobStatus::Running);
+        assert_eq!(snapshot.status, JobStatus::Running);
         manager.stop(job_id).expect("job should still be managed");
     }
 

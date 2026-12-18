@@ -5,6 +5,7 @@
 
 mod cmd_auth;
 mod cmd_config;
+mod cmd_sandbox;
 mod cmd_session;
 mod cmd_skills;
 mod dispatch;

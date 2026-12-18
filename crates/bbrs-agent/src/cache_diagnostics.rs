@@ -5,6 +5,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use bbrs_types::message::Message;
 use bbrs_types::tool::ToolDef;
 
 /// Snapshot of prompt state taken before each API call.
@@ -12,6 +13,7 @@ use bbrs_types::tool::ToolDef;
 struct PromptSnapshot {
     system_hash: u64,
     tools_hash: u64,
+    message_hashes: Vec<u64>,
 }
 
 /// Cache token statistics from a single API response.
@@ -35,6 +37,7 @@ pub enum CacheDiagnostic {
 pub enum CacheBreakCause {
     SystemPromptChanged,
     ToolsChanged,
+    MessagePrefixChanged,
     TtlExpiry,
     FirstRequest,
 }
@@ -60,6 +63,11 @@ impl CacheBreakDetector {
 
     /// Record the prompt state before an API call.
     pub fn record_request(&mut self, system: &str, tools: &[ToolDef]) {
+        self.record_request_with_messages(system, tools, &[]);
+    }
+
+    /// Record the complete provider-visible prefix before an API call.
+    pub fn record_request_with_messages(&mut self, system: &str, tools: &[ToolDef], messages: &[Message]) {
         let mut system_hasher = DefaultHasher::new();
         system.hash(&mut system_hasher);
         let system_hash = system_hasher.finish();
@@ -73,12 +81,24 @@ impl CacheBreakDetector {
             t.deferred.hash(&mut tools_hasher);
         }
         let tools_hash = tools_hasher.finish();
+        let message_hashes = messages
+            .iter()
+            .map(|message| {
+                let mut hasher = DefaultHasher::new();
+                format!("{:?}", message.role).hash(&mut hasher);
+                serde_json::to_string(&message.content)
+                    .unwrap_or_default()
+                    .hash(&mut hasher);
+                hasher.finish()
+            })
+            .collect();
 
         // Rotate: current becomes prev, new snapshot becomes current
         self.prev_snapshot = self.current_snapshot.take();
         self.current_snapshot = Some(PromptSnapshot {
             system_hash,
             tools_hash,
+            message_hashes,
         });
     }
 
@@ -146,6 +166,11 @@ impl CacheBreakDetector {
         }
         if prev.tools_hash != current.tools_hash {
             return CacheBreakCause::ToolsChanged;
+        }
+        if current.message_hashes.len() < prev.message_hashes.len()
+            || current.message_hashes[..prev.message_hashes.len()] != prev.message_hashes
+        {
+            return CacheBreakCause::MessagePrefixChanged;
         }
 
         // Hashes match but cache was lost — server-side TTL expiry

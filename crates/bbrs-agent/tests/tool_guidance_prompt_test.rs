@@ -155,6 +155,25 @@ fn tc_4_3_04_edit_write_read_rules() {
     );
 }
 
+#[test]
+fn action_guidance_forbids_redundant_confirmation_and_speculative_reading() {
+    let result = build_system_prompt(
+        &mut SystemPromptCache::new(),
+        None,
+        "/tmp",
+        "test-model",
+        &[],
+        None,
+        None,
+        false,
+        false,
+    );
+
+    assert!(result.contains("Do not ask for confirmation in prose"));
+    assert!(result.contains("Start editing as soon as the evidence is sufficient"));
+    assert!(result.contains("Do not continue inspecting adjacent files merely because they exist"));
+}
+
 // ---------------------------------------------------------------------------
 // TC-4.3-05: Section order — guidance after intro, before custom prompt
 // ---------------------------------------------------------------------------
@@ -219,34 +238,6 @@ fn tc_4_3_06_order_before_skills() {
     );
 }
 
-#[test]
-fn tc_4_3_06_order_before_memory() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let mem_dir = tmp.path().join("memory");
-    fs::create_dir_all(&mem_dir).unwrap();
-    fs::write(mem_dir.join("MEMORY.md"), "- [Note](note.md) \u{2014} some note\n").unwrap();
-
-    let result = build_system_prompt(
-        &mut SystemPromptCache::new(),
-        None,
-        "/tmp",
-        "test-model",
-        &[],
-        None,
-        Some(&mem_dir),
-        false,
-        false,
-    );
-
-    let guidance_pos = result.find("# Using your tools").expect("tool guidance should exist");
-    let memory_pos = result.find("auto memory").expect("memory section should exist");
-
-    assert!(
-        guidance_pos < memory_pos,
-        "tool guidance should appear before memory section"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // TC-4.3-07: All sections coexist with correct ordering
 // ---------------------------------------------------------------------------
@@ -259,11 +250,6 @@ fn tc_4_3_07_all_sections_coexist() {
     // Create AGENTS.md
     fs::write(cwd.join("AGENTS.md"), "PROJECT_RULES_COEXIST").unwrap();
 
-    // Create memory
-    let mem_dir = tmp.path().join("memory");
-    fs::create_dir_all(&mem_dir).unwrap();
-    fs::write(mem_dir.join("MEMORY.md"), "- [Item](item.md) \u{2014} coexist test\n").unwrap();
-
     let skills = vec![make_skill("coexist-skill", "Coexist test")];
 
     let result = build_system_prompt(
@@ -273,7 +259,7 @@ fn tc_4_3_07_all_sections_coexist() {
         "test-model",
         &skills,
         None,
-        Some(&mem_dir),
+        None,
         true, // plan mode active
         false,
     );
@@ -283,22 +269,19 @@ fn tc_4_3_07_all_sections_coexist() {
     assert!(result.contains("# Using your tools"), "tool guidance should exist");
     assert!(result.contains("CUSTOM_COEXIST"), "custom prompt should exist");
     assert!(result.contains("PROJECT_RULES_COEXIST"), "AGENTS.md should exist");
-    assert!(result.contains("auto memory"), "memory section should exist");
     assert!(result.contains("coexist-skill"), "skills listing should exist");
 
-    // Verify ordering: intro < guidance < custom < agents.md < memory < skills
+    // Verify ordering: intro < guidance < custom < agents.md < skills
     let intro_pos = result.find("Working directory").unwrap();
     let guidance_pos = result.find("# Using your tools").unwrap();
     let custom_pos = result.find("CUSTOM_COEXIST").unwrap();
     let agents_pos = result.find("PROJECT_RULES_COEXIST").unwrap();
-    let memory_pos = result.find("auto memory").unwrap();
     let skills_pos = result.find("coexist-skill").unwrap();
 
     assert!(guidance_pos > intro_pos, "guidance after intro");
     assert!(custom_pos > guidance_pos, "custom after guidance");
     assert!(agents_pos > custom_pos, "agents.md after custom");
-    assert!(memory_pos > agents_pos, "memory after agents.md");
-    assert!(skills_pos > memory_pos, "skills after memory");
+    assert!(skills_pos > agents_pos, "skills after agents.md");
 }
 
 // ---------------------------------------------------------------------------

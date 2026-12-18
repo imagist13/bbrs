@@ -169,6 +169,11 @@ export interface LLMMessage {
   status: LLMMessageStatus;
   message: ChatCompletionMessageParam;
   error?: OpenAIError;
+  /**
+   * Reasoning text streamed alongside the assistant answer (`thinking`
+   * protocol events). Display-only: never persisted or sent back to a model.
+   */
+  thinking?: string;
 }
 
 /**

@@ -4,7 +4,8 @@ import path from "path";
 import { useTerminalWidth } from "../../hooks/useTerminalWidth";
 import { getCurrentTheme } from "../../theme";
 import { FileEditSuccessType } from "../../../tools";
-import type { ToolCall } from "../../../tools/runner.types";
+import type { ToolCall } from "../../types";
+import { useToolPager } from "../../hooks/useToolPager";
 
 interface DiffLine {
   type: "added" | "removed" | "unchanged";
@@ -156,27 +157,31 @@ export function FileEditResultView({
   cwd,
   toolCall,
   expanded = false,
+  requestId,
 }: {
   result: FileEditSuccessType;
   cwd: string;
   toolCall: ToolCall;
   expanded?: boolean;
+  requestId?: string;
 }) {
   // Get content from input instead of result
-  const oldContent = toolCall.input.old_string as string || "";
-  const newContent = toolCall.input.new_string as string || "";
-  
-  const diffLines = calculateDiff(
-    result.editStartLine,
-    newContent,
-    oldContent,
-  );
+  const oldContent = (toolCall.input.old_string as string) || "";
+  const newContent = (toolCall.input.new_string as string) || "";
+
+  const diffLines = calculateDiff(result.editStartLine, newContent, oldContent);
   const stats = calculateDiffStats(diffLines);
 
   const hasChanges = diffLines.some((line) => line.type !== "unchanged");
   const terminalWidth = useTerminalWidth();
-  const lineLimit = expanded ? 240 : 14;
-  const visibleLines = diffLines.slice(0, lineLimit);
+  const pager = useToolPager({
+    requestId,
+    totalItems: expanded ? diffLines.length : 0,
+    expanded,
+  });
+  const visibleLines = expanded
+    ? diffLines.slice(pager.start, pager.end)
+    : diffLines.slice(0, 14);
   const remainingLines = diffLines.length - visibleLines.length;
 
   // Calculate dynamic line number widths using stats
@@ -253,7 +258,13 @@ export function FileEditResultView({
               </Box>
             );
           })}
-          {remainingLines > 0 ? (
+          {expanded && pager.totalPages > 1 ? (
+            <Text dimColor>
+              … lines {pager.start + 1}-{pager.end} of {diffLines.length} · page{" "}
+              {pager.page + 1}/{pager.totalPages} · ctrl+n/ctrl+p to page ·
+              ctrl+o to collapse
+            </Text>
+          ) : !expanded && remainingLines > 0 ? (
             <Text dimColor>
               … {remainingLines} more lines · ctrl+o to expand
             </Text>

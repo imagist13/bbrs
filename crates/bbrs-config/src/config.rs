@@ -128,6 +128,10 @@ pub struct DefaultConfig {
     #[serde(default)]
     pub max_tokens: Option<u32>,
     #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    #[serde(default)]
     pub max_turns: Option<usize>,
     #[serde(default)]
     pub max_tool_call_malformed_turns: Option<usize>,
@@ -142,6 +146,8 @@ impl Default for DefaultConfig {
             provider: default_provider(),
             model: None,
             max_tokens: None,
+            temperature: None,
+            top_p: None,
             max_turns: None,
             max_tool_call_malformed_turns: None,
             max_tool_call_failure_turns: None,
@@ -174,6 +180,8 @@ pub struct ProfileConfig {
     pub credential: Option<String>,
     pub base_url: Option<String>,
     pub max_tokens: Option<u32>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
     pub max_turns: Option<usize>,
     pub max_tool_call_malformed_turns: Option<usize>,
     pub max_tool_call_failure_turns: Option<usize>,
@@ -256,10 +264,11 @@ fn default_max_sessions() -> usize {
 }
 
 fn resolve_max_turns(configured: Option<usize>) -> Option<usize> {
+    const DEFAULT_SAFE_MAX_TURNS: usize = 32;
     match configured {
         Some(0) => None,
         Some(limit) => Some(limit),
-        None => None,
+        None => Some(DEFAULT_SAFE_MAX_TURNS),
     }
 }
 
@@ -433,7 +442,10 @@ impl Config {
 
         let user_compat = provider_config.compat.clone().unwrap_or_default();
 
-        let compat = ProviderCompat::merge(compat_defaults, user_compat);
+        let mut compat = ProviderCompat::merge(compat_defaults, user_compat);
+        compat.sampling.temperature = compat.sampling.temperature.or(merged.default.temperature);
+        compat.sampling.top_p = compat.sampling.top_p.or(merged.default.top_p);
+        compat.validate_sampling()?;
         let thinking = resolve_cli_thinking(cli.thinking.as_deref(), cli.thinking_budget)?;
 
         Ok(Config {
@@ -647,6 +659,11 @@ fn resolve_api_key(
 /// - macOS:   `~/Library/Application Support/bbrs`
 /// - Windows: `%APPDATA%\bbrs`
 pub fn app_config_dir() -> Option<PathBuf> {
+    if let Ok(directory) = std::env::var("BBRS_CONFIG_DIR")
+        && !directory.trim().is_empty()
+    {
+        return Some(PathBuf::from(directory));
+    }
     dirs::config_dir().map(|d| d.join("bbrs"))
 }
 
@@ -682,6 +699,8 @@ fn merge_config_files(global: ConfigFile, project: ConfigFile) -> ConfigFile {
         },
         model: project.default.model.or(global.default.model),
         max_tokens: project.default.max_tokens.or(global.default.max_tokens),
+        temperature: project.default.temperature.or(global.default.temperature),
+        top_p: project.default.top_p.or(global.default.top_p),
         max_turns: project.default.max_turns.or(global.default.max_turns),
         max_tool_call_malformed_turns: project
             .default
@@ -855,6 +874,8 @@ fn merge_profiles(base: ProfileConfig, overlay: ProfileConfig) -> ProfileConfig 
         credential: overlay.credential.or(base.credential),
         base_url: overlay.base_url.or(base.base_url),
         max_tokens: overlay.max_tokens.or(base.max_tokens),
+        temperature: overlay.temperature.or(base.temperature),
+        top_p: overlay.top_p.or(base.top_p),
         max_turns: overlay.max_turns.or(base.max_turns),
         max_tool_call_malformed_turns: overlay
             .max_tool_call_malformed_turns
@@ -879,6 +900,12 @@ fn apply_profile(mut config: ConfigFile, profile_name: &str) -> anyhow::Result<C
     }
     if let Some(max_tokens) = profile.max_tokens {
         config.default.max_tokens = Some(max_tokens);
+    }
+    if let Some(temperature) = profile.temperature {
+        config.default.temperature = Some(temperature);
+    }
+    if let Some(top_p) = profile.top_p {
+        config.default.top_p = Some(top_p);
     }
     if let Some(max_turns) = profile.max_turns {
         config.default.max_turns = Some(max_turns);
@@ -940,7 +967,9 @@ const DEFAULT_CONFIG_TEMPLATE: &str = r#"# bbrs configuration
 provider = "anthropic"            # built-in provider or custom alias from [providers.<name>]
 # model = "claude-sonnet-4-20250514"
 # max_tokens = 8192                  # optional per-response output cap; omit to use provider/model defaults
-# max_turns = 20                  # optional max model turns per run; omit or set 0 to disable
+# temperature = 0.9                 # optional provider-neutral sampling temperature (0.0-2.0)
+# top_p = 1.0                       # optional provider-neutral nucleus sampling probability ((0.0, 1.0])
+# max_turns = 20                  # model turns per run; omit uses the safe default (32), 0 disables
 # max_tool_call_malformed_turns = 3  # 0 disables the tool-call-malformed round breaker
 # max_tool_call_failure_turns = 3    # 0 disables the tool-call-failure round breaker
 # system_prompt = "..."          # optional custom system prompt
@@ -1042,6 +1071,8 @@ allow_list = ["Read", "Grep", "Glob"]
 # emergency_buffer = 3000        # tokens from limit for emergency block
 # max_failures = 3               # consecutive failures before circuit-breaker trips
 # micro_keep_recent = 5          # keep N most recent tool results
+# working_set_pct = 30           # externalize older results above this % of usable input
+# working_set_keep_recent = 2    # keep N newest result bodies during working-set eviction
 # micro_gap_seconds = 3600       # gap threshold for time-based microcompact
 # compactable_tools = ["Read", "ExecCommand", "Grep", "Glob", "Write", "Edit"]
 # enabled = true

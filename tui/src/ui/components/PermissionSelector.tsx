@@ -1,12 +1,13 @@
 import path from "path";
 
 import { useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 
 import type {
   PermissionOption,
   PermissionUiHint,
-} from "../../permissions/types";
+} from "../types";
+import { useStableInput } from "../hooks/useStableInput";
 import { getCurrentTheme } from "../theme";
 
 export interface PermissionSelectorProps {
@@ -33,7 +34,7 @@ export function PermissionSelector({
   // Handle keyboard input for permission selection
   // When this component is shown, PromptInput is not rendered
   // so there are no input conflicts with useInput
-  useInput((_, key) => {
+  useStableInput((_, key) => {
     // Arrow key navigation
     if (key.upArrow && selectedIndex > 0) {
       setSelectedIndex(selectedIndex - 1);
@@ -58,9 +59,7 @@ export function PermissionSelector({
       <Text color={getCurrentTheme().warning} bold>
         Permission required
       </Text>
-      <Text dimColor>
-        Remember choices apply to this bbrs session only
-      </Text>
+      <Text dimColor>Remember choices apply to this bbrs session only</Text>
       <Box marginTop={1}>{renderUiHintDetails(uiHint, cwd)}</Box>
       <Box marginTop={1}>
         <Text>Do you want to proceed?</Text>

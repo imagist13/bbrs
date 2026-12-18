@@ -1,8 +1,9 @@
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 import { useCallback, useRef, useState } from "react";
 
 import { AuthClient } from "../../bbrs/auth-client";
 import { PROVIDER_PRESETS, type ProviderPreset } from "../../providers/presets";
+import { useStableInput } from "../hooks/useStableInput";
 import { getCurrentTheme } from "../theme";
 
 export interface ProviderLaunchConfig {
@@ -21,7 +22,12 @@ export interface ProviderSetupProps {
 
 type Step = "provider" | "model" | "secret";
 
-export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetupProps) {
+export function ProviderSetup({
+  binary,
+  cwd,
+  onComplete,
+  onExit,
+}: ProviderSetupProps) {
   const [step, setStep] = useState<Step>("provider");
   const [providerIndex, setProviderIndex] = useState(0);
   const [modelIndex, setModelIndex] = useState(0);
@@ -82,7 +88,7 @@ export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetup
     }
   }, [binary, cwd, model, onComplete, provider, saving]);
 
-  useInput((input, key) => {
+  useStableInput((input, key) => {
     if (key.ctrl && (input === "c" || input === "C")) {
       onExit();
       return;
@@ -94,7 +100,9 @@ export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetup
       if (key.upArrow) {
         setProviderIndex((index) => Math.max(0, index - 1));
       } else if (key.downArrow) {
-        setProviderIndex((index) => Math.min(PROVIDER_PRESETS.length - 1, index + 1));
+        setProviderIndex((index) =>
+          Math.min(PROVIDER_PRESETS.length - 1, index + 1),
+        );
       } else if (key.return) {
         setModelIndex(0);
         setStep("model");
@@ -108,7 +116,9 @@ export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetup
       } else if (key.upArrow) {
         setModelIndex((index) => Math.max(0, index - 1));
       } else if (key.downArrow) {
-        setModelIndex((index) => Math.min(provider.models.length - 1, index + 1));
+        setModelIndex((index) =>
+          Math.min(provider.models.length - 1, index + 1),
+        );
       } else if (key.return) {
         void completeWithStoredKey();
       }
@@ -142,7 +152,14 @@ export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetup
             <Text bold>Choose a provider</Text>
             <Box marginTop={1} flexDirection="column">
               {PROVIDER_PRESETS.map((item, index) => (
-                <Text key={item.id} color={index === providerIndex ? getCurrentTheme().accent : undefined}>
+                <Text
+                  key={item.id}
+                  color={
+                    index === providerIndex
+                      ? getCurrentTheme().accent
+                      : undefined
+                  }
+                >
                   {index === providerIndex ? "> " : "  "}
                   {item.label} — {item.description}
                 </Text>
@@ -159,35 +176,59 @@ export function ProviderSetup({ binary, cwd, onComplete, onExit }: ProviderSetup
             <Text bold>{provider.label} model</Text>
             <Box marginTop={1} flexDirection="column">
               {provider.models.map((item, index) => (
-                <Text key={item} color={index === modelIndex ? getCurrentTheme().accent : undefined}>
+                <Text
+                  key={item}
+                  color={
+                    index === modelIndex ? getCurrentTheme().accent : undefined
+                  }
+                >
                   {index === modelIndex ? "> " : "  "}
                   {item}
                 </Text>
               ))}
             </Box>
             <Box marginTop={1}>
-              <Text dimColor>Arrow keys to select · Enter to continue · Esc to go back</Text>
+              <Text dimColor>
+                Arrow keys to select · Enter to continue · Esc to go back
+              </Text>
             </Box>
-            {saving ? <Text color={getCurrentTheme().warning}>Checking saved credential…</Text> : null}
+            {saving ? (
+              <Text color={getCurrentTheme().warning}>
+                Checking saved credential…
+              </Text>
+            ) : null}
           </>
         )}
 
         {step === "secret" && (
           <>
             <Text bold>{provider.label} API Key</Text>
-            <Text color={getCurrentTheme().secondary}>Base URL: {provider.baseUrl}</Text>
+            <Text color={getCurrentTheme().secondary}>
+              Base URL: {provider.baseUrl}
+            </Text>
             <Text color={getCurrentTheme().secondary}>Model: {model}</Text>
             <Box marginTop={1}>
               <Text>API Key: </Text>
               <Text color={getCurrentTheme().accent}>
                 {secret.current.length > 0 ? "••••••••" : ""}
               </Text>
-              {secret.current.length === 0 ? <Text dimColor>paste or type your key</Text> : null}
+              {secret.current.length === 0 ? (
+                <Text dimColor>paste or type your key</Text>
+              ) : null}
             </Box>
-            {saving ? <Text color={getCurrentTheme().warning}>Saving to credential manager…</Text> : null}
-            {error ? <Text color={getCurrentTheme().error}>{error}</Text> : null}
+            {saving ? (
+              <Text color={getCurrentTheme().warning}>
+                Saving to credential manager…
+              </Text>
+            ) : null}
+            {error ? (
+              <Text color={getCurrentTheme().error}>{error}</Text>
+            ) : null}
             <Box marginTop={1}>
-              <Text dimColor>Enter to save · Esc to go back · input is never added to chat history</Text>
+              <Text dimColor>
+                Enter to save · Esc to go back · input is never added to chat
+                history
+              </Text>
             </Box>
           </>
         )}

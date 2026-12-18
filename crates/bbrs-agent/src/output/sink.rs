@@ -1,3 +1,5 @@
+use bbrs_types::message::TokenUsage;
+
 /// Abstraction over output channels (terminal vs JSON stream protocol)
 pub trait OutputSink: Send + Sync {
     /// Stream text delta from LLM
@@ -17,6 +19,9 @@ pub trait OutputSink: Send + Sync {
 
     /// Signal start of a new message stream
     fn emit_stream_start(&self, msg_id: &str);
+
+    /// Report cumulative session usage after a model turn completes.
+    fn emit_usage(&self, _msg_id: &str, _usage: &TokenUsage) {}
 
     /// Signal end of a message stream with usage stats
     fn emit_stream_end(

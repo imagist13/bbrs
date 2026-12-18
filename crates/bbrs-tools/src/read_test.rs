@@ -111,6 +111,13 @@ mod tests {
         assert!(lines[199].contains("200\tline number 200"));
     }
 
+    #[test]
+    fn read_model_result_is_bounded_for_small_context_models() {
+        let tool = ReadTool::new(None);
+        assert_eq!(tool.max_result_size(), READ_MODEL_RESULT_LIMIT);
+        assert_eq!(tool.max_result_size(), 32_000);
+    }
+
     // -- Dedup tests (with cache) --
 
     #[tokio::test]

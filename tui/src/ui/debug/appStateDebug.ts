@@ -1,5 +1,5 @@
 import type { UIFeedMessage } from "../types";
-import type { ToolCall } from "../../tools/runner.types";
+import type { ToolCall } from "../types";
 import { formatToolResultMessage } from "../../agent/formatters";
 import { SAMPLE_MARKDOWN } from "./sampleMarkdown";
 import { APIUserAbortError } from "openai";
@@ -652,7 +652,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
           type: "fetch",
           url: "https://api.example.com/data",
           mimeType: "application/json",
-          content: '{"message": "Success", "data": {"id": 1, "name": "Example"}}',
+          content:
+            '{"message": "Success", "data": {"id": 1, "name": "Example"}}',
           truncated: false,
         },
       },
@@ -668,7 +669,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
           type: "fetch",
           url: "https://example.com",
           mimeType: "text/markdown",
-          content: "# Example Domain\n\nThis domain is for use in illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## What is Example Domain?\n\nExample Domain is a domain that has been reserved for use in illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## More Information\n\nThis domain is established to be used for illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## Example Usage\n\nYou can use this domain in examples and documentation for various purposes. The domain is specifically designed for documentation and educational materials.\n\n## Important Notes\n\n- No prior coordination is needed\n- No permission is required\n- Designed for illustrative purposes\n- Perfect for documentation examples\n- Safe for educational content\n\n## Conclusion\n\nThis domain serves as a reliable example domain for all your documentation and educational needs. You can reference it freely in your materials.\n\n## Additional Details\n\nWhen creating documentation, tutorials, or technical examples, having a reliable example domain is crucial. This reserved domain provides exactly that functionality without any restrictions or complications.\n\n## Technical Implementation\n\nThe domain is managed and maintained to provide a stable, reliable example domain for developers, writers, and educators worldwide. It ensures that your examples will always work consistently across different platforms and applications.",
+          content:
+            "# Example Domain\n\nThis domain is for use in illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## What is Example Domain?\n\nExample Domain is a domain that has been reserved for use in illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## More Information\n\nThis domain is established to be used for illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n\n## Example Usage\n\nYou can use this domain in examples and documentation for various purposes. The domain is specifically designed for documentation and educational materials.\n\n## Important Notes\n\n- No prior coordination is needed\n- No permission is required\n- Designed for illustrative purposes\n- Perfect for documentation examples\n- Safe for educational content\n\n## Conclusion\n\nThis domain serves as a reliable example domain for all your documentation and educational needs. You can reference it freely in your materials.\n\n## Additional Details\n\nWhen creating documentation, tutorials, or technical examples, having a reliable example domain is crucial. This reserved domain provides exactly that functionality without any restrictions or complications.\n\n## Technical Implementation\n\nThe domain is managed and maintained to provide a stable, reliable example domain for developers, writers, and educators worldwide. It ensures that your examples will always work consistently across different platforms and applications.",
           truncated: false,
         },
       },
@@ -951,7 +953,6 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
           message: "Unknown tool: sendEmail",
         },
       },
-
     ];
 
     // Create assistant message with comprehensive tool calls
@@ -1049,7 +1050,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileEdit",
-                arguments: '{"filePath": "/src/components/UserProfile.tsx", "old_string": "function UserProfile({ name, email }: { name: string; email: string }) {\\n  return (\\n    <div>\\n      <h2>{name}</h2>\\n      <p>{email}</p>\\n    </div>\\n  );\\n}", "new_string": "function UserProfile({ name, email, avatar }: { name: string; email: string; avatar?: string }) {\\n  return (\\n    <div className=\\"user-profile\\">\\n      {avatar && <img src={avatar} alt={name} className=\\"avatar\\" />}\\n      <div className=\\"user-info\\">\\n        <h2>{name}</h2>\\n        <p>{email}</p>\\n      </div>\\n    </div>\\n  );\\n}"}',
+                arguments:
+                  '{"filePath": "/src/components/UserProfile.tsx", "old_string": "function UserProfile({ name, email }: { name: string; email: string }) {\\n  return (\\n    <div>\\n      <h2>{name}</h2>\\n      <p>{email}</p>\\n    </div>\\n  );\\n}", "new_string": "function UserProfile({ name, email, avatar }: { name: string; email: string; avatar?: string }) {\\n  return (\\n    <div className=\\"user-profile\\">\\n      {avatar && <img src={avatar} alt={name} className=\\"avatar\\" />}\\n      <div className=\\"user-info\\">\\n        <h2>{name}</h2>\\n        <p>{email}</p>\\n      </div>\\n    </div>\\n  );\\n}"}',
               },
             },
             {
@@ -1057,7 +1059,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileEdit",
-                arguments: '{"filePath": "/src/components/Avatar.tsx", "old_string": "", "new_string": "import React from \'react\';\\n\\ninterface AvatarProps {\\n  src?: string;\\n  alt: string;\\n  size?: \'small\' | \'medium\' | \'large\';\\n  className?: string;\\n}\\n\\nexport function Avatar({ src, alt, size = \'medium\', className }: AvatarProps) {\\n  const sizeClasses = {\\n    small: \'w-8 h-8\',\\n    medium: \'w-12 h-12\',\\n    large: \'w-16 h-16\',\\n  };\\n\\n  if (src) {\\n    return (\\n      <img\\n        src={src}\\n        alt={alt}\\n        className={\\`\\${sizeClasses[size]} rounded-full object-cover \\${className || \'\'}\\`}\\n      />\\n    );\\n  }\\n\\n  // Default avatar with initials\\n  const initials = alt.split(\' \').map(word => word[0]).join(\'\').toUpperCase();\\n  \\n  return (\\n    <div className={\\`\\${sizeClasses[size]} rounded-full bg-gray-300 flex items-center justify-center text-gray-600 font-semibold \\${className || \'\'}\\`}>\\n      {initials}\\n    </div>\\n  );\\n}"}',
+                arguments:
+                  "{\"filePath\": \"/src/components/Avatar.tsx\", \"old_string\": \"\", \"new_string\": \"import React from 'react';\\n\\ninterface AvatarProps {\\n  src?: string;\\n  alt: string;\\n  size?: 'small' | 'medium' | 'large';\\n  className?: string;\\n}\\n\\nexport function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {\\n  const sizeClasses = {\\n    small: 'w-8 h-8',\\n    medium: 'w-12 h-12',\\n    large: 'w-16 h-16',\\n  };\\n\\n  if (src) {\\n    return (\\n      <img\\n        src={src}\\n        alt={alt}\\n        className={\\`\\${sizeClasses[size]} rounded-full object-cover \\${className || ''}\\`}\\n      />\\n    );\\n  }\\n\\n  // Default avatar with initials\\n  const initials = alt.split(' ').map(word => word[0]).join('').toUpperCase();\\n  \\n  return (\\n    <div className={\\`\\${sizeClasses[size]} rounded-full bg-gray-300 flex items-center justify-center text-gray-600 font-semibold \\${className || ''}\\`}>\\n      {initials}\\n    </div>\\n  );\\n}\"}",
               },
             },
             {
@@ -1065,7 +1068,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileEdit",
-                arguments: '{"filePath": "/nonexistent.txt", "old_string": "some content", "new_string": "new content"}',
+                arguments:
+                  '{"filePath": "/nonexistent.txt", "old_string": "some content", "new_string": "new content"}',
               },
             },
             {
@@ -1073,7 +1077,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileEdit",
-                arguments: '{"filePath": "/huge/file.txt", "old_string": "old content", "new_string": "new content"}',
+                arguments:
+                  '{"filePath": "/huge/file.txt", "old_string": "old content", "new_string": "new content"}',
               },
             },
             {
@@ -1081,7 +1086,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileEdit",
-                arguments: '{"filePath": "/etc/passwd", "old_string": "old content", "new_string": "new content"}',
+                arguments:
+                  '{"filePath": "/etc/passwd", "old_string": "old content", "new_string": "new content"}',
               },
             },
             // grep tools
@@ -1265,7 +1271,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileWrite",
-                arguments: '{"filePath": "/tmp/test.txt", "content": "test content"}',
+                arguments:
+                  '{"filePath": "/tmp/test.txt", "content": "test content"}',
               },
             },
             {
@@ -1273,7 +1280,8 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "fileCreate",
-                arguments: '{"filePath": "/tmp/new.txt", "content": "new content"}',
+                arguments:
+                  '{"filePath": "/tmp/new.txt", "content": "new content"}',
               },
             },
             {
@@ -1289,10 +1297,10 @@ export function Avatar({ src, alt, size = 'medium', className }: AvatarProps) {
               type: "function",
               function: {
                 name: "sendEmail",
-                arguments: '{"to": "user@example.com", "subject": "Test", "body": "Test email"}',
+                arguments:
+                  '{"to": "user@example.com", "subject": "Test", "body": "Test email"}',
               },
             },
-
           ],
         },
       },

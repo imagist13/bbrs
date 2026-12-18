@@ -39,6 +39,12 @@ export class FileScanner {
     new Map();
 
   /**
+   * In-flight scans keyed by root directory so concurrent requests share one
+   * filesystem walk instead of scanning the same tree multiple times.
+   */
+  private inFlight: Map<string, Promise<FileEntry[]>> = new Map();
+
+  /**
    * Cache time-to-live: 5 minutes
    * After this period, cache is considered stale and rescan is triggered
    */
@@ -48,25 +54,46 @@ export class FileScanner {
    * Scan a directory and return all eligible files
    *
    * Uses cache if available and not expired (< 5 minutes old).
-   * Otherwise performs full recursive scan and updates cache.
+   * Otherwise performs full recursive scan and updates cache. Concurrent calls
+   * for the same directory share the in-flight scan.
    *
    * @param rootDir - Absolute path to directory to scan
+   * @param options - Set forceRefresh to bypass a fresh cache entry
    * @returns Array of file entries (files and directories)
    */
-  async scan(rootDir: string): Promise<FileEntry[]> {
-    // Check cache first
+  async scan(
+    rootDir: string,
+    options: { forceRefresh?: boolean } = {},
+  ): Promise<FileEntry[]> {
+    // Check cache first unless the caller explicitly asked to rescan
     const cached = this.cache.get(rootDir);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
+    if (
+      !options.forceRefresh &&
+      cached &&
+      Date.now() - cached.timestamp < this.CACHE_TTL
+    ) {
       return cached.entries;
     }
 
-    // Perform fresh scan
-    const entries = await this.scanDirectory(rootDir, rootDir);
+    const existing = this.inFlight.get(rootDir);
+    if (existing) {
+      return existing;
+    }
 
-    // Update cache
-    this.cache.set(rootDir, { entries, timestamp: Date.now() });
+    let promise: Promise<FileEntry[]>;
+    promise = this.scanDirectory(rootDir, rootDir)
+      .then((entries) => {
+        this.cache.set(rootDir, { entries, timestamp: Date.now() });
+        return entries;
+      })
+      .finally(() => {
+        if (this.inFlight.get(rootDir) === promise) {
+          this.inFlight.delete(rootDir);
+        }
+      });
+    this.inFlight.set(rootDir, promise);
 
-    return entries;
+    return promise;
   }
 
   /**

@@ -237,7 +237,26 @@ Tool was denied by client or cancelled.
 }
 ```
 
-### 1.9 `stream_end`
+### 1.9 `usage`
+
+Cumulative session usage reported after each completed model turn. This
+arrives during a run (for example between tool steps) and carries the same
+running totals as the final `stream_end` snapshot, so clients can refresh
+token counters before the run ends.
+
+```json
+{
+  "type": "usage",
+  "msg_id": "abc-123",
+  "usage": {
+    "input_tokens": 1200,
+    "output_tokens": 180,
+    "cache_read_tokens": 600
+  }
+}
+```
+
+### 1.10 `stream_end`
 
 Current response turn finished.
 
@@ -254,7 +273,7 @@ Current response turn finished.
 }
 ```
 
-### 1.10 `error`
+### 1.11 `error`
 
 An error occurred. The agent may or may not continue depending on severity.
 
@@ -278,7 +297,7 @@ An error occurred. The agent may or may not continue depending on severity.
 | `protocol_error` | Invalid command from client |
 | `internal_error` | Unexpected internal error |
 
-### 1.11 `info`
+### 1.12 `info`
 
 Informational message (non-critical, for display only).
 
@@ -290,7 +309,7 @@ Informational message (non-critical, for display only).
 }
 ```
 
-### 1.12 `config_changed`
+### 1.13 `config_changed`
 
 Emitted after a `set_config` command is processed. Contains the updated capabilities snapshot reflecting the current provider/model configuration.
 
@@ -312,7 +331,7 @@ Emitted after a `set_config` command is processed. Contains the updated capabili
 
 Clients should update their UI controls (e.g., enable/disable thinking toggle, populate effort dropdown) based on the new capabilities.
 
-### 1.13 `mcp_ready`
+### 1.14 `mcp_ready`
 
 Emitted after a dynamically injected MCP server has connected and its tools are registered.
 
@@ -329,7 +348,7 @@ Emitted after a dynamically injected MCP server has connected and its tools are 
 | `name` | string | Server name (as provided in `add_mcp_server`) |
 | `tools` | string[] | List of tool names registered from this server |
 
-### 1.14 `pong`
+### 1.15 `pong`
 
 Response to a `ping` command from the client. Used for heartbeat/liveness detection.
 

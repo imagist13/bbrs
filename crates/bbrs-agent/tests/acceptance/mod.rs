@@ -16,6 +16,5 @@ mod helpers;
 mod compact_test;
 mod cross_feature_test;
 mod file_cache_test;
-mod memory_test;
 mod plan_mode_test;
 mod tool_desc_test;

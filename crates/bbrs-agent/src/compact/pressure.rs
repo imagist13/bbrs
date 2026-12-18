@@ -1,12 +1,6 @@
-use bbrs_config::compact::CompactConfig;
+//! Context window reservation shared by compaction and request projection.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ContextPressure {
-    Green,
-    Yellow,
-    Orange,
-    Red,
-}
+use bbrs_config::compact::CompactConfig;
 
 /// Available input budget after output reservation and a conservative token
 /// estimation safety margin.
@@ -22,23 +16,19 @@ pub(crate) fn available_input_budget(config: &CompactConfig) -> u64 {
     after_output.saturating_sub(safety)
 }
 
-pub(crate) fn assess(context_tokens: u64, config: &CompactConfig) -> ContextPressure {
-    let budget = available_input_budget(config);
-    if budget == 0 {
-        return ContextPressure::Red;
-    }
-    let threshold = |percent: u64| budget.saturating_mul(percent) / 100;
-    if context_tokens >= threshold(93) {
-        ContextPressure::Red
-    } else if context_tokens >= threshold(85) {
-        ContextPressure::Orange
-    } else if context_tokens >= threshold(70) {
-        ContextPressure::Yellow
-    } else {
-        ContextPressure::Green
-    }
+/// Working-set budget used by projection before the hard context limit is
+/// reached. Externalizing old result bodies here keeps accumulated input
+/// tokens bounded without changing the model's hard safety limit.
+pub(crate) fn working_set_budget(config: &CompactConfig) -> u64 {
+    let pct = u64::from(config.working_set_pct.clamp(1, 100));
+    available_input_budget(config).saturating_mul(pct) / 100
 }
 
+/// Soft threshold used by the LLM-backed compaction pass.
 pub(crate) fn soft_threshold(config: &CompactConfig) -> u64 {
     available_input_budget(config).saturating_mul(70) / 100
 }
+
+#[cfg(test)]
+#[path = "pressure_test.rs"]
+mod pressure_test;

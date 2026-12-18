@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bbrs_config::compat::ProviderCompat;
 use bbrs_protocol::events::{Capabilities, ErrorInfo, ProtocolEvent, Usage};
 use bbrs_protocol::writer::{ProtocolEmitter, ProtocolWriter};
+use bbrs_types::message::TokenUsage;
 
 use super::OutputSink;
 
@@ -88,6 +89,18 @@ impl OutputSink for ProtocolSink {
     fn emit_stream_start(&self, msg_id: &str) {
         let _ = self.writer.emit(&ProtocolEvent::StreamStart {
             msg_id: msg_id.to_string(),
+        });
+    }
+
+    fn emit_usage(&self, msg_id: &str, usage: &TokenUsage) {
+        let _ = self.writer.emit(&ProtocolEvent::Usage {
+            msg_id: msg_id.to_string(),
+            usage: Usage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens: (usage.cache_read_tokens > 0).then_some(usage.cache_read_tokens),
+                cache_write_tokens: (usage.cache_creation_tokens > 0).then_some(usage.cache_creation_tokens),
+            },
         });
     }
 

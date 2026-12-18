@@ -30,6 +30,12 @@ impl OpenAiResponsesProjector {
         if let Some(max_tokens) = max_tokens {
             body["max_output_tokens"] = json!(max_tokens);
         }
+        if let Some(temperature) = compat.sampling.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        if let Some(top_p) = compat.sampling.top_p {
+            body["top_p"] = json!(top_p);
+        }
 
         let mut tool_count = 0;
         if !request.tools.is_empty() && compat.emit_tools() {

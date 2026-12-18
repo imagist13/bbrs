@@ -7,7 +7,7 @@
 
 import { Box, Text } from "ink";
 
-import type { MCPServerState } from "../../mcp/client";
+import type { MCPServerState } from "../types";
 import { getCurrentTheme } from "../theme";
 import { useTerminalWidth } from "../hooks/useTerminalWidth";
 

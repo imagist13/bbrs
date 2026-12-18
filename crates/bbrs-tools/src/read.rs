@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use bbrs_protocol::events::ToolCategory;
 use bbrs_types::file_state::FileState;
-use bbrs_types::tool::{JsonSchema, ToolResult};
+use bbrs_types::tool::{JsonSchema, ReadObservation, ToolResult, ToolResultSemantics};
 
 use crate::Tool;
 use crate::file_cache::{FileStateCache, file_mtime_ms};
@@ -16,6 +16,10 @@ use crate::file_cache::{FileStateCache, file_mtime_ms};
 const FILE_UNCHANGED_STUB: &str = "File unchanged since last read. The content from the earlier Read \
      tool_result in this conversation is still current — refer to that \
      instead of re-reading.";
+
+/// Keep one unbounded file read from consuming a small-context model's whole
+/// request. Callers can request additional line ranges when more is needed.
+const READ_MODEL_RESULT_LIMIT: usize = 32_000;
 
 pub struct ReadTool {
     file_cache: Option<Arc<RwLock<FileStateCache>>>,
@@ -41,6 +45,9 @@ impl Tool for ReadTool {
          Usage:\n\
          - The file_path parameter must be an absolute path, not a relative path.\n\
          - By default, it reads the entire file. Use offset and limit for partial reads on large files.\n\
+         - Read a coherent file range once instead of tiling it with overlapping small reads.\n\
+         - When several independent files or ranges are needed, issue multiple Read calls in one assistant turn.\n\
+         - For large files, use Grep to locate the relevant area, then read one bounded surrounding range.\n\
          - Results are returned with line numbers (1-based) followed by a tab and the line content.\n\
          - Binary files return \"(binary file, N bytes)\" instead of content.\n\
          - This tool can only read files, not directories. To list a directory, use ExecCommand with ls."
@@ -157,8 +164,72 @@ impl Tool for ReadTool {
         }
     }
 
+    fn result_semantics(&self, _input: &Value, result: &ToolResult) -> ToolResultSemantics {
+        if result.is_error {
+            ToolResultSemantics::Failure
+        } else if result.content.contains(FILE_UNCHANGED_STUB) {
+            ToolResultSemantics::NoChange
+        } else {
+            ToolResultSemantics::NewEvidence
+        }
+    }
+
+    fn read_observation(&self, input: &Value, result: &ToolResult) -> Option<ReadObservation> {
+        if result.is_error || result.content.starts_with("(binary file,") {
+            return None;
+        }
+        let path = input.get("file_path").and_then(Value::as_str)?;
+        let metadata = std::fs::metadata(path).ok()?;
+        let mtime_ms = file_mtime_ms(Path::new(path))?;
+        let file_version = format!("{mtime_ms}:{}", metadata.len());
+        let bytes = std::fs::read(path).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let total_lines = text.lines().count();
+        let requested_start = input.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+        let (start_line, end_line) = if result.content.starts_with("File unchanged since last read.") {
+            let start = requested_start.min(total_lines).saturating_add(1);
+            let requested_limit = input
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(total_lines, |limit| limit as usize);
+            let end = start.saturating_add(requested_limit).saturating_sub(1).min(total_lines);
+            (start, end)
+        } else {
+            let mut line_numbers = result.content.lines().filter_map(|line| {
+                line.split_once('\t')
+                    .and_then(|(number, _)| number.trim().parse::<usize>().ok())
+            });
+            match (line_numbers.next(), line_numbers.next_back()) {
+                (Some(start), Some(end)) => (start, end),
+                (Some(start), None) => (start, start),
+                _ => (requested_start.saturating_add(1), requested_start),
+            }
+        };
+
+        Some(ReadObservation {
+            path: path.to_string(),
+            file_version,
+            start_line,
+            end_line,
+            total_lines,
+            artifact_id: None,
+        })
+    }
+
+    fn invalidate_context_result(&self, input: &Value) {
+        let Some(path) = input.get("file_path").and_then(Value::as_str) else {
+            return;
+        };
+        if let Some(cache) = &self.file_cache
+            && let Ok(mut cache) = cache.write()
+        {
+            cache.remove(Path::new(path));
+        }
+    }
+
     fn max_result_size(&self) -> usize {
-        100_000
+        READ_MODEL_RESULT_LIMIT
     }
 
     fn category(&self) -> ToolCategory {

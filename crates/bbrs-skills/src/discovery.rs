@@ -200,16 +200,22 @@ impl RuntimeDiscovery {
 ///
 /// Aligns with TypeScript `isPathGitignored` referenced at L892.
 async fn is_path_gitignored(path: &Path, cwd: &str) -> bool {
-    let result = tokio::process::Command::new("git")
-        .arg("check-ignore")
-        .arg("-q")
-        .arg(path)
-        .current_dir(cwd)
-        .output()
-        .await;
+    let args = vec![
+        "check-ignore".to_string(),
+        "-q".to_string(),
+        path.to_string_lossy().into_owned(),
+    ];
+    let result = bbrs_sandbox::bbrs::run_workspace_command(
+        Path::new(cwd),
+        "git",
+        &args,
+        &[],
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .await;
 
     match result {
-        Ok(output) => output.status.success(),
+        Ok(output) => output.exit_code == Some(0),
         Err(_) => false, // git unavailable or other I/O error — fail open
     }
 }

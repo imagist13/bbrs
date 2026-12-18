@@ -11,43 +11,65 @@ import type {
   ToolPresentation,
 } from "../../../bbrs/protocol";
 import { getCurrentTheme } from "../../theme";
+import { useToolPager } from "../../hooks/useToolPager";
 
 export interface BbrsResultViewProps {
   result: Record<string, unknown>;
   cwd?: string;
   expanded?: boolean;
+  requestId?: string;
 }
 
 const COLLAPSED_LINES = 8;
-const EXPANDED_LINES = 240;
+const COLLAPSED_OUTPUT_LINES = 18;
 
 export const BbrsResultView = memo(function BbrsResultView({
   result,
   cwd = "",
   expanded = false,
+  requestId,
 }: BbrsResultViewProps) {
   const output = typeof result.output === "string" ? result.output : "";
   const outputType =
     typeof result.outputType === "string" ? result.outputType : "text";
   const presentation = readPresentation(result.presentation);
+  const hasStructured =
+    presentation !== undefined && presentation.changes.length > 0;
+  const lines = output.trim() ? output.trimEnd().split("\n") : [];
+  const structuredEntries =
+    hasStructured && expanded
+      ? flattenStructuredEntries(presentation, cwd)
+      : [];
+  const pagedTotal = expanded
+    ? hasStructured
+      ? structuredEntries.length
+      : lines.length
+    : 0;
+  const pager = useToolPager({
+    requestId,
+    totalItems: pagedTotal,
+    expanded,
+  });
 
-  if (presentation && presentation.changes.length > 0) {
+  if (hasStructured && presentation) {
     return (
       <StructuredDiffView
         presentation={presentation}
         cwd={cwd}
         expanded={expanded}
+        entries={structuredEntries}
+        pager={pager}
       />
     );
   }
 
-  if (!output.trim()) {
+  if (lines.length === 0) {
     return <Text dimColor>Completed</Text>;
   }
 
-  const lines = output.trimEnd().split("\n");
-  const limit = expanded ? EXPANDED_LINES : 18;
-  const visible = lines.slice(0, limit);
+  const visible = expanded
+    ? lines.slice(pager.start, pager.end)
+    : lines.slice(0, COLLAPSED_OUTPUT_LINES);
   return (
     <Box flexDirection="column">
       {visible.map((line, index) => {
@@ -61,7 +83,7 @@ export const BbrsResultView = memo(function BbrsResultView({
           !line.startsWith("---");
         return (
           <Text
-            key={index}
+            key={expanded ? pager.start + index : index}
             color={
               added
                 ? getCurrentTheme().diff.added
@@ -74,10 +96,15 @@ export const BbrsResultView = memo(function BbrsResultView({
           </Text>
         );
       })}
-      {lines.length > visible.length ? (
+      {expanded && pager.totalPages > 1 ? (
         <Text dimColor>
-          … +{lines.length - visible.length} lines · ctrl+o to{" "}
-          {expanded ? "collapse" : "expand"}
+          … lines {pager.start + 1}-{pager.end} of {lines.length} · page{" "}
+          {pager.page + 1}/{pager.totalPages} · ctrl+n/ctrl+p to page · ctrl+o
+          to collapse
+        </Text>
+      ) : !expanded && lines.length > visible.length ? (
+        <Text dimColor>
+          … +{lines.length - visible.length} lines · ctrl+o to expand
         </Text>
       ) : null}
     </Box>
@@ -92,25 +119,116 @@ function readPresentation(value: unknown): ToolPresentation | undefined {
   return Array.isArray(changes) ? (value as ToolPresentation) : undefined;
 }
 
+type StructuredEntry =
+  | { kind: "change"; change: FileChange; cwd: string }
+  | { kind: "hunk"; hunk: DiffHunk }
+  | { kind: "line"; line: DiffLine; parts: WordPart[] };
+
+function flattenStructuredEntries(
+  presentation: ToolPresentation,
+  cwd: string,
+): StructuredEntry[] {
+  const entries: StructuredEntry[] = [];
+  for (const change of presentation.changes) {
+    entries.push({ kind: "change", change, cwd });
+    for (const row of buildDiffRows(change.hunks)) {
+      if (row.kind === "hunk") {
+        entries.push({ kind: "hunk", hunk: row.hunk });
+      } else {
+        entries.push({ kind: "line", line: row.line, parts: row.parts });
+      }
+    }
+  }
+  return entries;
+}
+
+function getChangeHeaderInfo(change: FileChange, cwd: string) {
+  const relativePath =
+    cwd && path.isAbsolute(change.path)
+      ? path.relative(cwd, change.path) || path.basename(change.path)
+      : change.path;
+  const action =
+    change.kind === "added"
+      ? "Created"
+      : change.kind === "deleted"
+        ? "Deleted"
+        : "Updated";
+  return { relativePath, action };
+}
+
 function StructuredDiffView({
   presentation,
   cwd,
   expanded,
+  entries,
+  pager,
 }: {
   presentation: ToolPresentation;
   cwd: string;
   expanded: boolean;
+  entries: StructuredEntry[];
+  pager: ReturnType<typeof useToolPager>;
 }) {
+  if (!expanded) {
+    return (
+      <Box flexDirection="column">
+        {presentation.changes.map((change) => (
+          <FileChangeView
+            key={change.path}
+            change={change}
+            cwd={cwd}
+            expanded={false}
+          />
+        ))}
+      </Box>
+    );
+  }
+  const visible = entries.slice(pager.start, pager.end);
+  const truncated = presentation.changes.some((change) => change.truncated);
   return (
     <Box flexDirection="column">
-      {presentation.changes.map((change) => (
-        <FileChangeView
-          key={change.path}
-          change={change}
-          cwd={cwd}
-          expanded={expanded}
-        />
-      ))}
+      {visible.map((entry, index) => {
+        const key = `structured-${pager.start + index}`;
+        if (entry.kind === "change") {
+          const { relativePath, action } = getChangeHeaderInfo(
+            entry.change,
+            entry.cwd,
+          );
+          return (
+            <Box key={key} flexDirection="column" marginTop={1}>
+              <Text>
+                <Text bold>{action}</Text>(
+                <Text color={getCurrentTheme().brand}>{relativePath}</Text>){" "}
+                <Text color={getCurrentTheme().diff.added}>
+                  +{entry.change.additions}
+                </Text>{" "}
+                <Text color={getCurrentTheme().diff.removed}>
+                  -{entry.change.deletions}
+                </Text>
+              </Text>
+            </Box>
+          );
+        }
+        if (entry.kind === "hunk") {
+          return (
+            <Text key={key} color={getCurrentTheme().secondary} dimColor>
+              {`@@ -${entry.hunk.old_start},${entry.hunk.old_lines} +${entry.hunk.new_start},${entry.hunk.new_lines} @@`}
+            </Text>
+          );
+        }
+        return <DiffCodeLine key={key} row={entry} />;
+      })}
+      {pager.totalPages > 1 ? (
+        <Text dimColor>
+          … lines {pager.start + 1}-{pager.end} of {entries.length} · page{" "}
+          {pager.page + 1}/{pager.totalPages} · ctrl+n/ctrl+p to page · ctrl+o
+          to collapse diff
+        </Text>
+      ) : (
+        <Text dimColor>
+          {truncated ? "diff preview truncated · " : ""}ctrl+o to collapse diff
+        </Text>
+      )}
     </Box>
   );
 }
@@ -279,7 +397,7 @@ function FileChangeView({
       : change.path;
   const allRows = buildDiffRows(change.hunks);
   const totalLines = countCodeLines(allRows);
-  const limit = expanded ? EXPANDED_LINES : COLLAPSED_LINES;
+  const limit = COLLAPSED_LINES;
   const visible = limitRows(allRows, limit);
   const visibleLines = countCodeLines(visible);
   const remaining = totalLines - visibleLines;
@@ -318,8 +436,6 @@ function FileChangeView({
           · ctrl+o to {expanded ? "collapse" : "expand"} · click header or
           ctrl+f to inspect
         </Text>
-      ) : expanded ? (
-        <Text dimColor>ctrl+o to collapse diff</Text>
       ) : null}
     </Box>
   );

@@ -17,23 +17,44 @@ const EMPTY_PREFERENCES: PreferencesFile = {
 
 export function preferencesPath(): string {
   if (process.platform === "win32") {
-    return path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "bbrs", "tui.json");
+    return path.join(
+      process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"),
+      "bbrs",
+      "tui.json",
+    );
   }
   if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "bbrs", "tui.json");
+    return path.join(
+      os.homedir(),
+      "Library",
+      "Application Support",
+      "bbrs",
+      "tui.json",
+    );
   }
-  return path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "bbrs", "tui.json");
+  return path.join(
+    process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"),
+    "bbrs",
+    "tui.json",
+  );
 }
 
 export function loadPreferences(): PreferencesFile {
   try {
-    const parsed = JSON.parse(fs.readFileSync(preferencesPath(), "utf8")) as Partial<PreferencesFile>;
-    if (parsed.version !== 1 || typeof parsed.profiles !== "object" || parsed.profiles === null) {
+    const parsed = JSON.parse(
+      fs.readFileSync(preferencesPath(), "utf8"),
+    ) as Partial<PreferencesFile>;
+    if (
+      parsed.version !== 1 ||
+      typeof parsed.profiles !== "object" ||
+      parsed.profiles === null
+    ) {
       return { ...EMPTY_PREFERENCES, profiles: {} };
     }
     return {
       version: 1,
-      lastProfile: typeof parsed.lastProfile === "string" ? parsed.lastProfile : undefined,
+      lastProfile:
+        typeof parsed.lastProfile === "string" ? parsed.lastProfile : undefined,
       profiles: parsed.profiles,
     };
   } catch {
@@ -49,7 +70,11 @@ export function saveProviderPreference(config: ProviderLaunchConfig): void {
   const target = preferencesPath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.tmp`;
-  fs.writeFileSync(temporary, `${JSON.stringify(preferences, null, 2)}\n`, "utf8");
+  fs.writeFileSync(
+    temporary,
+    `${JSON.stringify(preferences, null, 2)}\n`,
+    "utf8",
+  );
   fs.renameSync(temporary, target);
 }
 

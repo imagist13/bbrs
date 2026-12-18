@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellKind {
@@ -154,31 +152,6 @@ pub fn detect_shell_kind(path: impl AsRef<Path>) -> Option<ShellKind> {
         .to_ascii_lowercase();
     let stem = file_name.strip_suffix(".exe").unwrap_or(&file_name);
     shell_kind_from_alias(stem)
-}
-
-pub fn shell_command_builder(shell: &ResolvedShell, command_str: &str, login: bool) -> Command {
-    let mut cmd = Command::new(&shell.path);
-    cmd.args(shell.derive_exec_args(command_str, login));
-    apply_cross_platform_child_environment(&mut cmd);
-    cmd
-}
-
-fn apply_cross_platform_child_environment(command: &mut Command) {
-    // Windows console encoding is not inherited by piped Python processes.
-    // Default to UTF-8 for captured output while preserving an explicit user
-    // setting. Callers can still override this through Command::env.
-    #[cfg(windows)]
-    if std::env::var_os("PYTHONIOENCODING").is_none() {
-        command.env("PYTHONIOENCODING", "utf-8");
-    }
-
-    #[cfg(not(windows))]
-    let _ = command;
-}
-
-pub async fn shell_command(command_str: &str) -> std::io::Result<Output> {
-    let shell = default_shell();
-    shell_command_builder(&shell, command_str, false).output().await
 }
 
 pub fn render_shell_prompt(shell: &ResolvedShell) -> String {

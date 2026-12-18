@@ -8,7 +8,7 @@ use bbrs_protocol::events::ToolCategory;
 use bbrs_types::message::ContentBlock;
 use bbrs_types::presentation::ToolPresentation;
 use bbrs_types::skill_types::ContextModifier;
-use bbrs_types::tool::{JsonSchema, ToolResult};
+use bbrs_types::tool::{JsonSchema, ReadObservation, ToolResult, ToolResultSemantics};
 
 /// Complete output from one tool execution.
 ///
@@ -18,6 +18,9 @@ use bbrs_types::tool::{JsonSchema, ToolResult};
 #[derive(Debug, Clone)]
 pub struct ToolExecutionOutput {
     pub result: ToolResult,
+    /// Complete source output retained outside the model-facing result when a
+    /// tool presents a smaller view to the model.
+    pub artifact_content: Option<String>,
     pub follow_up_blocks: Vec<ContentBlock>,
     /// Structured, renderable facts that stay out of the model conversation.
     pub presentations: Vec<ToolPresentation>,
@@ -35,6 +38,7 @@ impl From<ToolResult> for ToolExecutionOutput {
     fn from(result: ToolResult) -> Self {
         Self {
             result,
+            artifact_content: None,
             follow_up_blocks: Vec::new(),
             presentations: Vec::new(),
         }
@@ -70,6 +74,30 @@ pub trait Tool: Send + Sync {
 
     /// Execute the tool
     async fn execute(&self, input: Value) -> ToolResult;
+
+    /// Classify the semantic effect of a completed call.
+    ///
+    /// The default is conservative: errors are failures and successful output
+    /// is new evidence. Tools that can prove a no-op, verification, or state
+    /// mutation should override this method at the point where that fact is
+    /// known.
+    fn result_semantics(&self, _input: &Value, result: &ToolResult) -> ToolResultSemantics {
+        if result.is_error {
+            ToolResultSemantics::Failure
+        } else {
+            ToolResultSemantics::NewEvidence
+        }
+    }
+
+    /// Return structured evidence facts that the agent can retain without
+    /// parsing human-readable tool output.
+    fn read_observation(&self, _input: &Value, _result: &ToolResult) -> Option<ReadObservation> {
+        None
+    }
+
+    /// Invalidate any in-memory deduplication state tied to a tool result that
+    /// has left the projected model context.
+    fn invalidate_context_result(&self, _input: &Value) {}
 
     /// Execute the tool and optionally provide content for the next model turn.
     ///

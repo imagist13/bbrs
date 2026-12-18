@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 bbrs-types.workspace   = true
 bbrs-compact.workspace = true
-bbrs-process.workspace = true
+bbrs-sandbox.workspace = true
 
 serde.workspace      = true
 serde_json.workspace = true

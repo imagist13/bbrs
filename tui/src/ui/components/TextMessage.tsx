@@ -2,7 +2,7 @@ import { memo } from "react";
 import { Box, Text } from "ink";
 import { APIUserAbortError } from "openai";
 
-import type { LLMMessage as LLMMessageType } from "../../sessions/types";
+import type { LLMMessage as LLMMessageType } from "../types";
 import { getCurrentTheme } from "../theme";
 import { useTerminalWidth } from "../hooks/useTerminalWidth";
 import LLMMessage from "./LLMMessage";
@@ -32,8 +32,7 @@ export const TextMessage = memo(function TextMessage({
     return null;
   }
 
-  const content =
-    typeof message.content === "string" ? message.content : "";
+  const content = typeof message.content === "string" ? message.content : "";
   const icon = isUserMessage ? ">" : "●";
   let color: string | undefined;
   if (isUserMessage) {
@@ -59,7 +58,10 @@ export const TextMessage = memo(function TextMessage({
           {isUserMessage ? (
             <Text>{content}</Text>
           ) : (
-            <LLMMessage markdown={content} />
+            <LLMMessage
+              markdown={content}
+              width={Math.max(1, terminalWidth - 6)}
+            />
           )}
           {isInterruptedByUser ? (
             <Text color={getCurrentTheme().error}>

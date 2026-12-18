@@ -4,8 +4,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use bbrs_config::config::Config;
-use bbrs_process::{ProcessManager, ProcessManagerConfig};
 use bbrs_providers::LlmProvider;
+use bbrs_sandbox::{ProcessManager, ProcessManagerConfig};
 use bbrs_tools::edit::EditTool;
 use bbrs_tools::exec_command::ExecCommandTool;
 use bbrs_tools::glob::GlobTool;
@@ -13,14 +13,15 @@ use bbrs_tools::grep::GrepTool;
 use bbrs_tools::managed_process::{ExecOutputTool, ExecStopTool};
 use bbrs_tools::read::ReadTool;
 use bbrs_tools::registry::ToolRegistry;
+use bbrs_tools::todo::TodoWriteTool;
 use bbrs_tools::write::WriteTool;
 use bbrs_types::message::TokenUsage;
 
-use crate::agent_memory::CompleteTaskTool;
 use crate::engine::AgentEngine;
 use crate::output::OutputSink;
 use crate::output::null_sink::NullSink;
 use crate::tool_policy::ToolPolicy;
+use crate::tool_runtime::ToolProfile;
 
 // Re-export from bbrs-types — single source of truth
 pub use bbrs_types::spawner::{ForkOverrides, Spawner, SubAgentConfig, SubAgentResult};
@@ -87,6 +88,7 @@ impl AgentSpawner {
             self.cwd.clone(),
             self.runtime_env.clone(),
         );
+        engine.set_tool_profile(ToolProfile::Coding);
         engine.set_tool_policy(child_policy);
 
         match engine.run(&sub_config.prompt, "").await {
@@ -170,6 +172,7 @@ impl Spawner for AgentSpawner {
             self.cwd.clone(),
             self.runtime_env.clone(),
         );
+        engine.set_tool_profile(ToolProfile::Coding);
         engine.set_initial_reasoning_effort(overrides.effort.clone());
         engine.set_tool_policy(child_policy);
 
@@ -227,7 +230,7 @@ fn build_tool_registry(policy: &ToolPolicy, cwd: &Path, runtime_env: &[(String, 
         ("ExecStop", Box::new(ExecStopTool::new(process_manager))),
         ("Grep", Box::new(GrepTool::new(cwd.to_path_buf()))),
         ("Glob", Box::new(GlobTool::new(cwd.to_path_buf()))),
-        ("CompleteTask", Box::new(CompleteTaskTool)),
+        ("TodoWrite", Box::new(TodoWriteTool::new())),
     ];
 
     let mut registry = ToolRegistry::new();

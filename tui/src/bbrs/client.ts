@@ -119,10 +119,14 @@ export class BbrsClient implements BbrsSession {
       if (isBbrsEvent(value)) {
         this.handlers?.onEvent(value);
       } else {
-        this.handlers?.onStderr(`Unknown protocol event: ${line.slice(0, 160)}`);
+        this.handlers?.onStderr(
+          `Unknown protocol event: ${line.slice(0, 160)}`,
+        );
       }
     } catch (error) {
-      this.handlers?.onStderr(`Invalid protocol JSON: ${error instanceof Error ? error.message : String(error)}`);
+      this.handlers?.onStderr(
+        `Invalid protocol JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 }
@@ -241,7 +245,11 @@ export class MockBbrsClient implements BbrsSession {
         call_id: "mock-edit",
         reason: "user_rejected",
       });
-      this.emit({ type: "text_delta", msg_id: msgId, text: "\n\nThe edit was rejected." });
+      this.emit({
+        type: "text_delta",
+        msg_id: msgId,
+        text: "\n\nThe edit was rejected.",
+      });
     } else {
       this.emit({
         type: "tool_running",
@@ -256,13 +264,14 @@ export class MockBbrsClient implements BbrsSession {
         call_id: "mock-edit",
         tool_name: "Edit",
         status: "success",
-        output: "--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-before\n+after",
+        output:
+          "--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-before\n+after",
         output_type: "diff",
       });
       this.emit({
         type: "text_delta",
         msg_id: msgId,
-        text: "\n\n```ts\nexport const status = \"mock approved\";\n```",
+        text: '\n\n```ts\nexport const status = "mock approved";\n```',
       });
     }
     this.activeMessageId = undefined;

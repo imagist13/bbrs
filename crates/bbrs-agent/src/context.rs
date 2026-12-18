@@ -2,18 +2,16 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use bbrs_config::shell::{ResolvedShell, default_shell, render_shell_prompt};
-use bbrs_memory::prompt::build_memory_prompt_minimal;
 use bbrs_skills::prompt::format_skills_within_budget;
 use bbrs_skills::types::SkillMetadata;
 use bbrs_types::message::{ContentBlock, Message, Role};
 
-use crate::agents_md;
 use crate::plan::prompt as plan_prompt;
 use crate::tool_policy::ToolPolicy;
 
 /// Session-scoped cache for system prompt sections.
 ///
-/// Each section (intro, tool guidance, AGENTS.md, memory, skills) is cached
+/// Each section (intro, tool guidance, skills) is cached
 /// independently. The `joined` field holds the pre-joined full prompt string
 /// and is invalidated whenever any section changes.
 pub struct SystemPromptCache {
@@ -122,6 +120,13 @@ a deferred tool, use ToolSearch to load its full schema first."
     if tool_policy.allows("Read") && tool_policy.allows("Edit") {
         guidance.push(" - Always Read a file before editing it.".to_string());
     }
+    if tool_policy.allows("TodoWrite") {
+        guidance.push(
+            " - For multi-step work, publish the plan with TodoWrite and keep its statuses current. \
+             Do not ask the user to confirm work that an in_progress todo already authorizes."
+                .to_string(),
+        );
+    }
     if tool_policy.allows("ToolSearch") {
         guidance.push(
             " - Some tools are deferred — only their names are visible. Before calling a deferred tool, use ToolSearch to load its full schema first."
@@ -136,6 +141,11 @@ a deferred tool, use ToolSearch to load its full schema first."
 
 const EVIDENCE_BASED_EXECUTION_GUIDANCE: &str = "\
 # Evidence-based execution
+- When the user requests an implementation, fix, or optimization and the scope is clear, make \
+the change instead of stopping after analysis to ask whether you should proceed. Do not ask for \
+confirmation in prose; the tool approval mechanism handles any permission that is actually required.
+- Start editing as soon as the evidence is sufficient to choose and verify the change. Do not \
+continue inspecting adjacent files merely because they exist.
  - Reuse successful reads and searches when they contain the facts you need. Repeat an identical \
 inspection only after the relevant file or state changed, or when you can name the specific missing fact.
  - When evidence does not distinguish competing explanations, do not keep stacking hypotheses. Run a \
@@ -143,6 +153,8 @@ check that separates them, or state the concrete blocker.
  - For a change, verify the boundary the user depends on. A source edit or successful compile, lint, \
 typecheck, or unit test does not by itself prove that a UI is visible, a runtime setting took effect, \
 or data was persisted.
+ - For new behavior, run a focused reproduction that directly exercises the new contract. Passing \
+existing regression tests only proves old behavior still works and does not prove the new behavior is correct.
  - In the final response, distinguish observed results from anything that remains unverified. Do not \
 describe a requested outcome as complete based only on files changed or static checks.";
 
@@ -152,12 +164,10 @@ describe a requested outcome as complete based only on files changed or static c
 /// 1. Base intro (role, model identity, working directory, date)
 /// 2. Tool usage guidance (dedicated tools, parallel calls, etc.)
 /// 3. Custom prompt (user config)
-/// 4. AGENTS.md (project instructions)
-/// 5. Memory system prompt (behavioral instructions + MEMORY.md content)
-/// 6. Plan mode instructions (when active)
-/// 7. Skills reminder (available skills listing)
+/// 4. Plan mode instructions (when active)
+/// 5. Skills reminder (available skills listing)
 ///
-/// Session-permanent sections (intro, tool guidance, custom prompt, AGENTS.md)
+/// Session-permanent sections (intro, tool guidance, custom prompt)
 /// are cached in `cache.sections` and reused across calls. The `joined` field
 /// caches the final concatenated result; it is returned on subsequent calls
 /// unless a dynamic input such as plan mode or tool policy has changed.
@@ -169,7 +179,7 @@ pub fn build_system_prompt(
     model: &str,
     skills: &[SkillMetadata],
     context_window_tokens: Option<usize>,
-    memory_dir: Option<&Path>,
+    _memory_dir: Option<&Path>,
     plan_mode_active: bool,
     toon_enabled: bool,
 ) -> String {
@@ -182,7 +192,7 @@ pub fn build_system_prompt(
         &shell,
         skills,
         context_window_tokens,
-        memory_dir,
+        _memory_dir,
         plan_mode_active,
         toon_enabled,
     )
@@ -198,7 +208,7 @@ pub fn build_system_prompt_with_shell(
     shell: &ResolvedShell,
     skills: &[SkillMetadata],
     context_window_tokens: Option<usize>,
-    memory_dir: Option<&Path>,
+    _memory_dir: Option<&Path>,
     plan_mode_active: bool,
     toon_enabled: bool,
 ) -> String {
@@ -210,7 +220,7 @@ pub fn build_system_prompt_with_shell(
         shell,
         skills,
         context_window_tokens,
-        memory_dir,
+        _memory_dir,
         plan_mode_active,
         toon_enabled,
         &ToolPolicy::Unrestricted,
@@ -228,10 +238,79 @@ pub(crate) fn build_system_prompt_with_shell_and_tool_policy(
     shell: &ResolvedShell,
     skills: &[SkillMetadata],
     context_window_tokens: Option<usize>,
+    _memory_dir: Option<&Path>,
+    plan_mode_active: bool,
+    toon_enabled: bool,
+    tool_policy: &ToolPolicy,
+) -> String {
+    build_system_prompt_impl(
+        cache,
+        custom_prompt,
+        cwd,
+        model,
+        shell,
+        skills,
+        context_window_tokens,
+        _memory_dir,
+        plan_mode_active,
+        toon_enabled,
+        tool_policy,
+        true,
+    )
+}
+
+/// Build a prefix-cacheable system prompt whose stable prefix is shared across
+/// workspaces. Workspace-specific environment details are projected as a
+/// separate leading context message by the engine.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_cacheable_system_prompt_with_shell_and_tool_policy(
+    cache: &mut SystemPromptCache,
+    custom_prompt: Option<&str>,
+    cwd: &str,
+    model: &str,
+    shell: &ResolvedShell,
+    skills: &[SkillMetadata],
+    context_window_tokens: Option<usize>,
     memory_dir: Option<&Path>,
     plan_mode_active: bool,
     toon_enabled: bool,
     tool_policy: &ToolPolicy,
+) -> String {
+    build_system_prompt_impl(
+        cache,
+        custom_prompt,
+        cwd,
+        model,
+        shell,
+        skills,
+        context_window_tokens,
+        memory_dir,
+        plan_mode_active,
+        toon_enabled,
+        tool_policy,
+        false,
+    )
+}
+
+/// Render environment facts after the cacheable system/tool prefix.
+pub(crate) fn build_runtime_context(cwd: &str) -> String {
+    format!("<environment>\nWorking directory: {cwd}\n</environment>")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_system_prompt_impl(
+    cache: &mut SystemPromptCache,
+    custom_prompt: Option<&str>,
+    cwd: &str,
+    model: &str,
+    shell: &ResolvedShell,
+    skills: &[SkillMetadata],
+    context_window_tokens: Option<usize>,
+    _memory_dir: Option<&Path>,
+    plan_mode_active: bool,
+    toon_enabled: bool,
+    tool_policy: &ToolPolicy,
+    include_environment: bool,
 ) -> String {
     if cache.last_tool_policy != *tool_policy {
         cache.invalidate("tool_guidance");
@@ -257,19 +336,26 @@ pub(crate) fn build_system_prompt_with_shell_and_tool_policy(
 
     // Section: intro (session permanent)
     let intro = cache.sections.entry("intro").or_insert_with(|| {
-        format!(
+        let base = format!(
             "You are an AI assistant that can use tools to help with tasks.\n\
-             You are powered by the model {model}.\n\
-             Working directory: {cwd}\n\
-             Current date: {}\n\
-             Operating system: {}\n\
-             Architecture: {}\n\
-             {}",
-            chrono::Local::now().format("%Y-%m-%d"),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            shell_prompt
-        )
+             You are powered by the model {model}."
+        );
+        if include_environment {
+            format!(
+                "{base}\nWorking directory: {cwd}\nCurrent date: {}\nOperating system: {}\n\
+                 Architecture: {}\n{shell_prompt}",
+                chrono::Local::now().format("%Y-%m-%d"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        } else {
+            format!(
+                "{base}\nCurrent date: {}\nOperating system: {}\nArchitecture: {}\n{shell_prompt}",
+                chrono::Local::now().format("%Y-%m-%d"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        }
     });
     parts.push(intro.clone());
 
@@ -284,28 +370,6 @@ pub(crate) fn build_system_prompt_with_shell_and_tool_policy(
     if let Some(custom) = custom_prompt {
         let custom_cached = cache.sections.entry("custom").or_insert_with(|| custom.to_string());
         parts.push(custom_cached.clone());
-    }
-
-    // Section: AGENTS.md (session permanent, hierarchical)
-    let agents_section = cache.sections.entry("agents_md").or_insert_with(|| {
-        let files = agents_md::collect_agents_md(cwd);
-        agents_md::format_agents_md_section(&files)
-    });
-    if !agents_section.is_empty() {
-        parts.push(agents_section.clone());
-    }
-
-    // Section: memory (cached, event-invalidated)
-    // Uses the minimal prompt to save ~2,500 tokens — omits full type taxonomy
-    // and examples. The full instructions are available via build_memory_prompt().
-    if let Some(dir) = memory_dir {
-        let memory_section = cache
-            .sections
-            .entry("memory")
-            .or_insert_with(|| build_memory_prompt_minimal(dir));
-        if !memory_section.is_empty() {
-            parts.push(memory_section.clone());
-        }
     }
 
     // Section: TOON format instructions (session permanent once enabled)

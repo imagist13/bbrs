@@ -175,6 +175,45 @@ mod tests {
     }
 
     #[test]
+    fn full_miss_attributes_a_rewritten_message_prefix() {
+        let mut detector = CacheBreakDetector::new();
+        let first = bbrs_types::message::Message::now(
+            bbrs_types::message::Role::User,
+            vec![bbrs_types::message::ContentBlock::Text {
+                text: "first".to_string(),
+            }],
+        );
+        let rewritten = bbrs_types::message::Message::now(
+            bbrs_types::message::Role::User,
+            vec![bbrs_types::message::ContentBlock::Text {
+                text: "rewritten".to_string(),
+            }],
+        );
+
+        detector.record_request_with_messages("prompt", &make_tools(), &[first]);
+        detector.check_response(CacheStats {
+            input_tokens: 10_000,
+            cache_read_tokens: 8_000,
+            cache_creation_tokens: 2_000,
+        });
+        detector.record_request_with_messages("prompt", &make_tools(), &[rewritten]);
+        let diagnostic = detector
+            .check_response(CacheStats {
+                input_tokens: 10_000,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 10_000,
+            })
+            .expect("diagnostic");
+
+        assert!(matches!(
+            diagnostic,
+            CacheDiagnostic::FullMiss {
+                cause: CacheBreakCause::MessagePrefixChanged
+            }
+        ));
+    }
+
+    #[test]
     fn partial_miss_when_cache_read_drops_significantly() {
         let mut detector = CacheBreakDetector::new();
 

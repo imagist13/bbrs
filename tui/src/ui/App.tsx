@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Text, useApp, useInput } from "ink";
+import { Text, useApp } from "ink";
 import { useEffectEvent } from "use-effect-event";
 
-import type { ApprovalMode } from "../config";
+import type { ApprovalMode } from "./types";
 import { AuthClient } from "../bbrs/auth-client";
 import { BbrsClient, MockBbrsClient, type BbrsSession } from "../bbrs/client";
 import type { BbrsEvent } from "../bbrs/protocol";
 import type { BbrsViewInfo } from "../bbrs/types";
-import type { PermissionOption, PermissionUiHint } from "../permissions/types";
+import type { PermissionOption, PermissionUiHint } from "./types";
 import {
   isTransientToolState,
   type ToolCall,
   type ToolCallPermissionRequired,
   type ToolCallRunning,
   type ToolCallTerminal,
-} from "../tools/runner.types";
-import type { LLMMessage } from "../sessions/types";
-import { lastProviderConfig, saveProviderPreference } from "../providers/preferences";
+} from "./types";
+import type { LLMMessage } from "./types";
+import {
+  lastProviderConfig,
+  saveProviderPreference,
+} from "../providers/preferences";
 import { Layout } from "./components/Layout";
 import { parseCompactionNotice } from "./compaction";
 import {
@@ -26,9 +29,23 @@ import {
   type FoldContextValue,
 } from "./folds";
 import { useAppState } from "./hooks/useAppState";
-import { ProviderSetup, type ProviderLaunchConfig } from "./onboarding/ProviderSetup";
+import { isMouseOnlyInput, useStableInput } from "./hooks/useStableInput";
+import {
+  ProviderSetup,
+  type ProviderLaunchConfig,
+} from "./onboarding/ProviderSetup";
 import { getCurrentTheme } from "./theme";
-import { isMouseSequence } from "./mouse";
+import { estimateTokensFromText } from "./tokenUsage";
+import {
+  MOUSE_DISABLE_SEQUENCE,
+  MOUSE_ENABLE_SEQUENCE,
+  stripMouseSequences,
+} from "./mouse";
+import { latestAssistantCodeBlock } from "./codeBlocks";
+import { searchTranscript, type TranscriptSearchMatch } from "./search";
+import { nextCodePointEnd, previousCodePointStart } from "./textCursor";
+import { copyToClipboard } from "./utils/clipboard";
+import type { TranscriptFocusTarget } from "./components/TranscriptViewport";
 
 export interface AppProps {
   cwd: string;
@@ -58,7 +75,12 @@ export function App({
   const clientRef = useRef<BbrsSession | null>(null);
   const streamingText = useRef(new Map<string, string>());
   const pendingStreamIds = useRef(new Set<string>());
+  const pendingToolOutput = useRef(new Map<string, string>());
+  const pendingFinalizeRef = useRef(new Set<string>());
   const flushTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const nativeTextSelectionRef = useRef(false);
+  const [nativeTextSelection, setNativeTextSelection] = useState(false);
+  const mouseCaptureAvailable = process.stdout.isTTY === true;
   const terminalTools = useRef(new Set<string>());
   const stderrLines = useRef<string[]>([]);
   const messageSequence = useRef(0);
@@ -66,11 +88,26 @@ export function App({
   const [launchArgs, setLaunchArgs] = useState<string[] | undefined>(
     mock || initialProfile ? bbrsArgs : undefined,
   );
-  const [resolvingPreferences, setResolvingPreferences] = useState(!mock && !initialProfile);
+  const [resolvingPreferences, setResolvingPreferences] = useState(
+    !mock && !initialProfile,
+  );
   const [foldGlobalExpanded, setFoldGlobalExpanded] = useState(false);
-  const [foldOverrides, setFoldOverrides] = useState<Record<string, boolean>>({});
+  const [foldOverrides, setFoldOverrides] = useState<Record<string, boolean>>(
+    {},
+  );
   const [foldNavigating, setFoldNavigating] = useState(false);
   const [foldIndex, setFoldIndex] = useState(0);
+  const [activeToolId, setActiveToolId] = useState<string | undefined>(
+    undefined,
+  );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [focusTarget, setFocusTarget] = useState<TranscriptFocusTarget | null>(
+    null,
+  );
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const noticeTimerRef = useRef<NodeJS.Timeout | null>(null);
   const [turnActive, setTurnActive] = useState(false);
   const [runtimeInfo, setRuntimeInfo] = useState<BbrsViewInfo>({
     connection: "starting",
@@ -78,12 +115,26 @@ export function App({
     mode: approvalMode === "autoEdit" ? "auto_edit" : approvalMode,
     cwd,
   });
+  const runtimeInfoRef = useRef(runtimeInfo);
+  runtimeInfoRef.current = runtimeInfo;
 
   const isAgentExecuting =
-    state.isLLMGenerating || state.toolCalls.some((call) => isTransientToolState(call.status));
+    state.isLLMGenerating ||
+    state.toolCalls.some((call) => isTransientToolState(call.status));
   const hasPermissionRequest = state.toolCalls.some(
     (call) => call.status === "permission_required",
   );
+
+  // Live output estimate for the currently streaming assistant message.
+  // Exact provider usage arrives per turn, but mid-stream the UI can only
+  // approximate from the text received so far.
+  const liveOutputTokens = useMemo(() => {
+    if (!state.isLLMGenerating || state.streamingMessages.length === 0) {
+      return 0;
+    }
+    const latest = state.streamingMessages[state.streamingMessages.length - 1];
+    return estimateTokensFromText(latest?.content ?? "");
+  }, [state.isLLMGenerating, state.streamingMessages]);
 
   // While a turn is running, keep its newest tool group expanded so each
   // completed tool is visible. Once the turn ends the group folds to a summary.
@@ -112,21 +163,30 @@ export function App({
   const toggleFold = useCallback(
     (id: string): void => {
       setFoldOverrides((current) => {
-        const expanded = current[id] ?? (foldGlobalExpanded || id === latestGroupId);
+        const expanded =
+          current[id] ?? (foldGlobalExpanded || id === latestGroupId);
         return { ...current, [id]: !expanded };
       });
+      if (id.startsWith("tool:")) {
+        setActiveToolId(id.slice("tool:".length));
+      }
     },
     [foldGlobalExpanded, latestGroupId],
   );
 
+  const setActiveTool = useCallback((toolId: string | undefined): void => {
+    setActiveToolId(toolId);
+  }, []);
+
   const foldables = useMemo(
-    () =>
-      collectFoldables(state.messages, state.toolCalls, isFoldExpanded),
+    () => collectFoldables(state.messages, state.toolCalls, isFoldExpanded),
     [state.messages, state.toolCalls, isFoldExpanded],
   );
   const effectiveFoldIndex =
     foldables.length === 0 ? 0 : Math.min(foldIndex, foldables.length - 1);
-  const focusedFoldId = foldNavigating ? foldables[effectiveFoldIndex]?.id : undefined;
+  const focusedFoldId = foldNavigating
+    ? foldables[effectiveFoldIndex]?.id
+    : undefined;
 
   const foldContextValue = useMemo<FoldContextValue>(
     () => ({
@@ -134,45 +194,181 @@ export function App({
       navigating: foldNavigating,
       isExpanded: isFoldExpanded,
       toggle: toggleFold,
+      activeToolId: searchOpen ? undefined : activeToolId,
+      setActiveTool,
     }),
-    [focusedFoldId, foldNavigating, isFoldExpanded, toggleFold],
+    [
+      focusedFoldId,
+      foldNavigating,
+      isFoldExpanded,
+      toggleFold,
+      activeToolId,
+      searchOpen,
+      setActiveTool,
+    ],
   );
+
+  const showNotice = useCallback((message: string): void => {
+    setNotice(message);
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice(undefined);
+      noticeTimerRef.current = null;
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const searchMatches = useMemo<TranscriptSearchMatch[]>(() => {
+    if (!searchOpen || searchQuery.trim().length === 0) {
+      return [];
+    }
+    return searchTranscript(
+      searchQuery,
+      state.messages,
+      state.toolCalls,
+      state.streamingMessages,
+    );
+  }, [
+    searchOpen,
+    searchQuery,
+    state.messages,
+    state.toolCalls,
+    state.streamingMessages,
+  ]);
+  const searchMatchesRef = useRef<TranscriptSearchMatch[]>(searchMatches);
+  searchMatchesRef.current = searchMatches;
+  const clampedSearchIndex =
+    searchMatches.length === 0
+      ? 0
+      : ((searchIndex % searchMatches.length) + searchMatches.length) %
+        searchMatches.length;
+
+  useEffect(() => {
+    if (!searchOpen) {
+      return;
+    }
+    const matches = searchMatchesRef.current;
+    if (matches.length === 0) {
+      return;
+    }
+    const match =
+      matches[
+        ((searchIndex % matches.length) + matches.length) % matches.length
+      ];
+    if (!match) {
+      return;
+    }
+    if (match.foldIds.length > 0) {
+      setFoldOverrides((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const id of match.foldIds) {
+          if (next[id] !== true) {
+            next[id] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+      const toolFold = match.foldIds.find((id) => id.startsWith("tool:"));
+      if (toolFold) {
+        setActiveToolId(toolFold.slice("tool:".length));
+      }
+    }
+    setFocusTarget((previous) => ({
+      blockId: match.blockId,
+      nonce: (previous?.nonce ?? 0) + 1,
+    }));
+  }, [searchOpen, searchQuery, searchIndex]);
+
+  useEffect(() => {
+    if (searchOpen && hasPermissionRequest) {
+      setSearchOpen(false);
+      setSearchQuery("");
+      setSearchIndex(0);
+    }
+  }, [searchOpen, hasPermissionRequest]);
+
+  const moveSearch = useCallback((delta: number): void => {
+    const total = searchMatchesRef.current.length;
+    if (total === 0) {
+      return;
+    }
+    setSearchIndex((previous) => {
+      const current = ((previous % total) + total) % total;
+      return (current + delta + total) % total;
+    });
+  }, []);
 
   /**
    * Stream deltas arrive far faster than a terminal can usefully redraw.
-   * Accumulate them in a ref and flush at most once per animation-ish frame
-   * (~30 fps) so React/Ink do not re-render for every token.
+   * Accumulate text and tool output in refs and flush at most once per
+   * animation-ish frame (~30 fps) so React/Ink do not re-render for every
+   * token or output chunk.
    */
-  const flushStreamingText = useEffectEvent(() => {
+  const flushPendingUpdates = useEffectEvent(() => {
     if (flushTimerRef.current) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    if (pendingStreamIds.current.size === 0) {
+    // Keep the rendered frame frozen while native text selection is active so
+    // terminal repaints do not clear or shift the user's drag selection.
+    if (nativeTextSelectionRef.current) {
       return;
     }
-    const ids = [...pendingStreamIds.current];
-    pendingStreamIds.current.clear();
-    for (const msgId of ids) {
-      const text = streamingText.current.get(msgId);
-      if (text === undefined) {
-        continue;
+    if (pendingStreamIds.current.size > 0) {
+      const ids = [...pendingStreamIds.current];
+      pendingStreamIds.current.clear();
+      for (const msgId of ids) {
+        const text = streamingText.current.get(msgId);
+        if (text === undefined) {
+          continue;
+        }
+        actionsRef.current.updateLLMMessage(
+          {
+            kind: "api",
+            status: "streaming",
+            message: { role: "assistant", content: text },
+          },
+          msgId,
+        );
       }
-      actions.updateLLMMessage({
-        kind: "api",
-        status: "streaming",
-        message: { role: "assistant", content: text },
-      });
+    }
+    if (pendingToolOutput.current.size > 0) {
+      const entries = [...pendingToolOutput.current.entries()];
+      pendingToolOutput.current.clear();
+      for (const [callId, chunk] of entries) {
+        const current = stateRef.current.toolCalls.find(
+          (call) => call.requestId === callId,
+        );
+        if (current?.status !== "executing") {
+          continue;
+        }
+        actionsRef.current.updateToolCall({
+          ...current,
+          partialOutput: `${current.partialOutput ?? ""}${chunk}`.slice(-4000),
+        });
+      }
     }
   });
 
   function scheduleStreamingFlush(): void {
-    if (flushTimerRef.current) {
+    if (flushTimerRef.current || nativeTextSelectionRef.current) {
       return;
     }
     flushTimerRef.current = setTimeout(() => {
       flushTimerRef.current = null;
-      flushStreamingText();
+      flushPendingUpdates();
     }, 33);
   }
 
@@ -200,15 +396,16 @@ export function App({
         break;
       case "stream_start":
         streamingText.current.set(event.msg_id, "");
-        if (!state.isLLMGenerating) {
+        if (!stateRef.current.isLLMGenerating) {
           actions.setLLMGenerating(true);
         }
         break;
       case "text_delta": {
-        if (!state.isLLMGenerating) {
+        if (!stateRef.current.isLLMGenerating) {
           actions.setLLMGenerating(true);
         }
-        const next = (streamingText.current.get(event.msg_id) ?? "") + event.text;
+        const next =
+          (streamingText.current.get(event.msg_id) ?? "") + event.text;
         streamingText.current.set(event.msg_id, next);
         pendingStreamIds.current.add(event.msg_id);
         scheduleStreamingFlush();
@@ -219,7 +416,11 @@ export function App({
       case "tool_request": {
         finalizeAssistant(event.msg_id);
         actions.setLLMGenerating(false);
-        const call = runningCall(event.call_id, event.tool.name, event.tool.args);
+        const call = runningCall(
+          event.call_id,
+          event.tool.name,
+          event.tool.args,
+        );
         actions.addToolCall(call);
         const pending: ToolCallPermissionRequired = {
           ...call,
@@ -244,15 +445,16 @@ export function App({
         ensureRunningTool(event.call_id, event.tool_name);
         const current = currentTool(event.call_id);
         if (current?.status === "executing") {
-          const partialOutput = `${current.partialOutput ?? ""}${event.text}`;
-          actions.updateToolCall({
-            ...current,
-            partialOutput: partialOutput.slice(-4000),
-          });
+          pendingToolOutput.current.set(
+            event.call_id,
+            `${pendingToolOutput.current.get(event.call_id) ?? ""}${event.text}`,
+          );
+          scheduleStreamingFlush();
         }
         break;
       }
       case "tool_result": {
+        pendingToolOutput.current.delete(event.call_id);
         if (terminalTools.current.has(event.call_id)) break;
         ensureRunningTool(event.call_id, event.tool_name);
         const current = currentTool(event.call_id);
@@ -270,13 +472,17 @@ export function App({
             : {
                 ...terminalBase(current, event.call_id, event.tool_name),
                 status: "error",
-                result: { isError: true, message: event.output || "Tool execution failed" },
+                result: {
+                  isError: true,
+                  message: event.output || "Tool execution failed",
+                },
               };
         terminalTools.current.add(event.call_id);
         actions.completeToolCall(terminal);
         break;
       }
       case "tool_cancelled":
+        pendingToolOutput.current.delete(event.call_id);
         if (!terminalTools.current.has(event.call_id)) {
           ensureRunningTool(event.call_id, "Tool");
           const current = currentTool(event.call_id);
@@ -301,6 +507,17 @@ export function App({
           }
         }
         break;
+      case "usage": {
+        if (event.usage) {
+          actions.syncTokenUsage({
+            inputTokens: event.usage.input_tokens,
+            outputTokens: event.usage.output_tokens,
+            cacheReadTokens: event.usage.cache_read_tokens ?? 0,
+            cacheWriteTokens: event.usage.cache_write_tokens ?? 0,
+          });
+        }
+        break;
+      }
       case "stream_end": {
         finalizeAssistant(event.msg_id);
         actions.setLLMGenerating(false);
@@ -351,19 +568,21 @@ export function App({
     }
   });
 
-  const handleExitEvent = useEffectEvent((code: number | null, signal: NodeJS.Signals | null) => {
-    actions.setLLMGenerating(false);
-    if (runtimeInfo.connection !== "ready") {
-      const detail =
-        stderrLines.current.slice(-4).join("\n").trim() ||
-        `bbrs exited before ready (code=${String(code)}, signal=${String(signal)})`;
-      setRuntimeInfo((info) => ({ ...info, connection: "failed" }));
-      actions.setError(detail);
-    } else {
-      setRuntimeInfo((info) => ({ ...info, connection: "closed" }));
-      actions.setError("bbrs session ended");
-    }
-  });
+  const handleExitEvent = useEffectEvent(
+    (code: number | null, signal: NodeJS.Signals | null) => {
+      actions.setLLMGenerating(false);
+      if (runtimeInfo.connection !== "ready") {
+        const detail =
+          stderrLines.current.slice(-4).join("\n").trim() ||
+          `bbrs exited before ready (code=${String(code)}, signal=${String(signal)})`;
+        setRuntimeInfo((info) => ({ ...info, connection: "failed" }));
+        actions.setError(detail);
+      } else {
+        setRuntimeInfo((info) => ({ ...info, connection: "closed" }));
+        actions.setError("bbrs session ended");
+      }
+    },
+  );
 
   useEffect(() => {
     if (!launchArgs) {
@@ -389,6 +608,8 @@ export function App({
       }
       pendingStreamIds.current.clear();
       streamingText.current.clear();
+      pendingToolOutput.current.clear();
+      pendingFinalizeRef.current.clear();
       void client.close();
     };
   }, [launchArgs, bbrsBinary, cwd, mock]);
@@ -434,9 +655,33 @@ export function App({
     }
   }, [foldNavigating, foldables.length, hasPermissionRequest]);
 
-  useInput(
+  useStableInput(
     (input, key) => {
-      if (isMouseSequence(input)) {
+      if (!mouseCaptureAvailable || !key.ctrl || input.toLowerCase() !== "t") {
+        return;
+      }
+
+      const nextNativeSelection = !nativeTextSelectionRef.current;
+      nativeTextSelectionRef.current = nextNativeSelection;
+      setNativeTextSelection(nextNativeSelection);
+      process.stdout.write(
+        nextNativeSelection ? MOUSE_DISABLE_SEQUENCE : MOUSE_ENABLE_SEQUENCE,
+      );
+      if (!nextNativeSelection) {
+        const pendingFinalizes = [...pendingFinalizeRef.current];
+        pendingFinalizeRef.current.clear();
+        for (const msgId of pendingFinalizes) {
+          finalizeAssistant(msgId);
+        }
+        flushPendingUpdates();
+      }
+    },
+    { isActive: true },
+  );
+
+  useStableInput(
+    (input, key) => {
+      if (isMouseOnlyInput(input)) {
         return;
       }
       if (key.escape && isAgentExecuting) {
@@ -449,13 +694,14 @@ export function App({
       isActive:
         launchArgs !== undefined &&
         !hasPermissionRequest &&
-        !foldNavigating,
+        !foldNavigating &&
+        !searchOpen,
     },
   );
 
-  useInput(
+  useStableInput(
     (input, key) => {
-      if (isMouseSequence(input)) {
+      if (isMouseOnlyInput(input)) {
         return;
       }
       if (key.ctrl && input.toLowerCase() === "o") {
@@ -469,14 +715,131 @@ export function App({
         }
         setFoldIndex(foldables.length - 1);
         setFoldNavigating(true);
+        return;
+      }
+      if (
+        key.ctrl &&
+        (input.toLowerCase() === "r" || input.charCodeAt(0) === 18)
+      ) {
+        setFoldNavigating(false);
+        setSearchOpen(true);
+        setSearchQuery("");
+        setSearchIndex(0);
       }
     },
-    { isActive: launchArgs !== undefined && !hasPermissionRequest && !foldNavigating },
+    {
+      isActive:
+        launchArgs !== undefined &&
+        !hasPermissionRequest &&
+        !foldNavigating &&
+        !searchOpen,
+    },
   );
 
-  useInput(
+  useStableInput(
     (input, key) => {
-      if (isMouseSequence(input)) {
+      if (isMouseOnlyInput(input)) {
+        return;
+      }
+      const isCopy =
+        key.ctrl && (input.toLowerCase() === "b" || input.charCodeAt(0) === 2);
+      if (!isCopy) {
+        return;
+      }
+      const assistantContents: string[] = [];
+      for (const message of stateRef.current.messages) {
+        if (
+          message.kind === "api" &&
+          message.message.role === "assistant" &&
+          typeof message.message.content === "string"
+        ) {
+          assistantContents.push(message.message.content);
+        }
+      }
+      for (const streaming of stateRef.current.streamingMessages) {
+        assistantContents.push(streaming.content);
+      }
+      const code = latestAssistantCodeBlock(assistantContents);
+      if (code === undefined) {
+        showNotice("No code block found in assistant replies");
+        return;
+      }
+      const lineCount = code.replace(/\n$/, "").split("\n").length;
+      void copyToClipboard(code).then((copied) => {
+        showNotice(
+          copied
+            ? `Copied code block (${lineCount} ${lineCount === 1 ? "line" : "lines"})`
+            : "Clipboard copy failed",
+        );
+      });
+    },
+    {
+      isActive: launchArgs !== undefined && !hasPermissionRequest,
+    },
+  );
+
+  useStableInput(
+    (input, key) => {
+      if (isMouseOnlyInput(input)) {
+        return;
+      }
+      if (key.escape) {
+        setSearchOpen(false);
+        setSearchQuery("");
+        setSearchIndex(0);
+        return;
+      }
+      if (key.return && key.shift) {
+        moveSearch(-1);
+        return;
+      }
+      if (key.return || key.downArrow) {
+        moveSearch(1);
+        return;
+      }
+      if (key.upArrow) {
+        moveSearch(-1);
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setSearchQuery((previous) => {
+          if (previous.length === 0) {
+            return previous;
+          }
+          return previous.slice(
+            0,
+            previousCodePointStart(previous, previous.length),
+          );
+        });
+        setSearchIndex(0);
+        return;
+      }
+      if (
+        key.ctrl ||
+        key.meta ||
+        key.tab ||
+        key.pageUp ||
+        key.pageDown ||
+        key.leftArrow ||
+        key.rightArrow
+      ) {
+        return;
+      }
+      const sanitized = stripMouseSequences(input)
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "");
+      if (sanitized.length === 0) {
+        return;
+      }
+      setSearchQuery((previous) => previous + sanitized);
+      setSearchIndex(0);
+    },
+    { isActive: searchOpen },
+  );
+
+  useStableInput(
+    (input, key) => {
+      if (isMouseOnlyInput(input)) {
         return;
       }
       if (foldables.length === 0) {
@@ -516,14 +879,14 @@ export function App({
     setLaunchArgs(buildLaunchArgs(bbrsArgs, config));
   };
 
-  const handleSubmit = (value: string): void => {
-    if (runtimeInfo.connection !== "ready") {
-      actions.setError("bbrs session is not ready");
+  const handleSubmit = useCallback((value: string): void => {
+    if (runtimeInfoRef.current.connection !== "ready") {
+      actionsRef.current.setError("bbrs session is not ready");
       return;
     }
     messageSequence.current += 1;
-    actions.startRequest(value);
-    actions.setLLMGenerating(true);
+    actionsRef.current.startRequest(value);
+    actionsRef.current.setLLMGenerating(true);
     setTurnActive(true);
     try {
       clientRef.current?.send({
@@ -532,11 +895,13 @@ export function App({
         content: value,
       });
     } catch (error) {
-      actions.setLLMGenerating(false);
+      actionsRef.current.setLLMGenerating(false);
       setTurnActive(false);
-      actions.setError(error instanceof Error ? error.message : String(error));
+      actionsRef.current.setError(
+        error instanceof Error ? error.message : String(error),
+      );
     }
-  };
+  }, []);
 
   const handleApprove = useCallback(
     (requestId: string, option: PermissionOption): void => {
@@ -590,34 +955,44 @@ export function App({
     }
   }, []);
 
-  const handleCycleApprovalMode = (): void => {
+  const handleCycleApprovalMode = useCallback((): void => {
+    const current = stateRef.current.currentApprovalMode;
     const next =
-      state.currentApprovalMode === "default"
+      current === "default"
         ? "autoEdit"
-        : state.currentApprovalMode === "autoEdit"
+        : current === "autoEdit"
           ? "yolo"
           : "default";
-    actions.cycleApprovalMode();
+    actionsRef.current.cycleApprovalMode();
     clientRef.current?.send({
       type: "set_mode",
       mode: next === "autoEdit" ? "auto_edit" : next,
     });
-  };
+  }, []);
 
-  const handleExit = async (): Promise<void> => {
+  const handleExit = useCallback(async (): Promise<void> => {
     await clientRef.current?.close();
     exit();
-  };
+  }, [exit]);
 
-  const handleExecuteCommand = async (command: string): Promise<void> => {
-    if (command === "/clear") {
-      actions.clearSession();
-      return;
-    }
-    actions.setError(`${command} is not available in bbrs-tui yet`);
-  };
+  const handleExecuteCommand = useCallback(
+    async (command: string): Promise<void> => {
+      if (command === "/clear") {
+        actionsRef.current.clearSession();
+        return;
+      }
+      actionsRef.current.setError(
+        `${command} is not available in bbrs-tui yet`,
+      );
+    },
+    [],
+  );
 
-  function runningCall(callId: string, toolName: string, args: unknown): ToolCallRunning {
+  function runningCall(
+    callId: string,
+    toolName: string,
+    args: unknown,
+  ): ToolCallRunning {
     return {
       status: "executing",
       requestId: callId,
@@ -628,13 +1003,15 @@ export function App({
   }
 
   function ensureRunningTool(callId: string, toolName: string): void {
-    if (!state.toolCalls.some((call) => call.requestId === callId)) {
+    if (!stateRef.current.toolCalls.some((call) => call.requestId === callId)) {
       actions.addToolCall(runningCall(callId, toolName, {}));
     }
   }
 
   function updateToolToExecuting(callId: string): void {
-    const current = state.toolCalls.find((call) => call.requestId === callId);
+    const current = stateRef.current.toolCalls.find(
+      (call) => call.requestId === callId,
+    );
     if (!current || current.status !== "permission_required") {
       return;
     }
@@ -649,10 +1026,14 @@ export function App({
   }
 
   function currentTool(callId: string): ToolCall | undefined {
-    return state.toolCalls.find((call) => call.requestId === callId);
+    return stateRef.current.toolCalls.find((call) => call.requestId === callId);
   }
 
-  function terminalBase(current: ToolCall | undefined, callId: string, toolName: string) {
+  function terminalBase(
+    current: ToolCall | undefined,
+    callId: string,
+    toolName: string,
+  ) {
     if (current?.status === "permission_required") {
       const { uiHint: _, ...base } = current;
       return base;
@@ -670,12 +1051,22 @@ export function App({
   }
 
   function finalizeAssistant(msgId: string): void {
+    if (nativeTextSelectionRef.current) {
+      if (streamingText.current.has(msgId)) {
+        pendingFinalizeRef.current.add(msgId);
+      }
+      return;
+    }
     const text = streamingText.current.get(msgId);
     if (text === undefined) {
       return;
     }
     pendingStreamIds.current.delete(msgId);
-    if (pendingStreamIds.current.size === 0 && flushTimerRef.current) {
+    if (
+      pendingStreamIds.current.size === 0 &&
+      pendingToolOutput.current.size === 0 &&
+      flushTimerRef.current
+    ) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
@@ -685,13 +1076,17 @@ export function App({
         status: "complete",
         message: { role: "assistant", content: text },
       };
-      actions.updateLLMMessage(completed);
+      actions.updateLLMMessage(completed, msgId);
+    } else {
+      actions.discardStreamingMessage(msgId);
     }
     streamingText.current.delete(msgId);
   }
 
   if (resolvingPreferences) {
-    return <Text color={getCurrentTheme().secondary}>Loading saved provider…</Text>;
+    return (
+      <Text color={getCurrentTheme().secondary}>Loading saved provider…</Text>
+    );
   }
 
   if (!launchArgs) {
@@ -728,12 +1123,30 @@ export function App({
             : undefined
         }
         onExecuteCommand={handleExecuteCommand}
+        nativeTextSelection={nativeTextSelection}
+        liveOutputTokens={liveOutputTokens}
+        search={
+          searchOpen
+            ? {
+                open: true,
+                query: searchQuery,
+                current: searchMatches.length > 0 ? clampedSearchIndex + 1 : 0,
+                total: searchMatches.length,
+                snippet: searchMatches[clampedSearchIndex]?.snippet,
+              }
+            : undefined
+        }
+        focusTarget={focusTarget}
+        notice={notice}
       />
     </FoldProvider>
   );
 }
 
-function buildLaunchArgs(baseArgs: string[], config: ProviderLaunchConfig): string[] {
+function buildLaunchArgs(
+  baseArgs: string[],
+  config: ProviderLaunchConfig,
+): string[] {
   return [
     ...baseArgs,
     "--profile",

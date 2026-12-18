@@ -1,16 +1,21 @@
 import { z } from "zod";
 import TurndownService from "turndown";
 
-import { 
-  parseContentType, 
+import {
+  parseContentType,
   isSupportedTextContent,
-  isHtmlContent
+  isHtmlContent,
 } from "../utils/file-type";
 import { Tool, FetchResult, ToolExecutionContext } from "./types";
 
 const InputSchema = z.object({
   url: z.string().url().describe("The URL to fetch content from"),
-  maxLength: z.number().default(50000).describe("Maximum length of content to return (default: 50000 characters)"),
+  maxLength: z
+    .number()
+    .default(50000)
+    .describe(
+      "Maximum length of content to return (default: 50000 characters)",
+    ),
 });
 
 export type FetchInput = {
@@ -164,14 +169,14 @@ export const FetchTool: Tool<FetchInput, FetchResult> = {
 
           // Remove script, style, and other elements that add noise to markdown output
           turndownService.remove([
-            'script',      // JavaScript code
-            'style',       // CSS styles
-            'iframe',      // Embedded content
-            'img',         // Images (alt text is preserved)
-            'video',       // Video content
-            'audio',       // Audio content
-            'noscript',    // Fallback content
-            'canvas',      // Canvas elements
+            "script", // JavaScript code
+            "style", // CSS styles
+            "iframe", // Embedded content
+            "img", // Images (alt text is preserved)
+            "video", // Video content
+            "audio", // Audio content
+            "noscript", // Fallback content
+            "canvas", // Canvas elements
           ]);
 
           processedContent = turndownService.turndown(content);
@@ -187,7 +192,9 @@ export const FetchTool: Tool<FetchInput, FetchResult> = {
       // Apply maxLength limit if specified
       let finalContent = processedContent;
       if (maxLength && finalContent.length > maxLength) {
-        finalContent = finalContent.substring(0, maxLength) + '\n\n[Content truncated due to length limit]';
+        finalContent =
+          finalContent.substring(0, maxLength) +
+          "\n\n[Content truncated due to length limit]";
       }
 
       return {
@@ -201,7 +208,9 @@ export const FetchTool: Tool<FetchInput, FetchResult> = {
           return {
             isError: true,
             isAborted: true,
-            message: isTimeout ? "Request timed out after 30 seconds" : "Aborted",
+            message: isTimeout
+              ? "Request timed out after 30 seconds"
+              : "Aborted",
           };
         }
       }

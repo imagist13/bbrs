@@ -20,6 +20,9 @@ pub struct ProviderCompat {
     pub schema: SchemaCompat,
     #[serde(flatten)]
     pub reasoning: ReasoningCompat,
+    /// Provider-neutral sampling parameters projected by every wire format.
+    #[serde(flatten)]
+    pub sampling: SamplingCompat,
     /// Image-input support resolved for the concrete provider/model pair.
     ///
     /// `None` is treated as `Unknown`; provider presets intentionally do not
@@ -151,6 +154,16 @@ pub struct ReasoningCompat {
     pub effort_levels: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct SamplingCompat {
+    /// Sampling temperature. `None` omits the wire field so the endpoint keeps
+    /// its own default.
+    pub temperature: Option<f64>,
+
+    /// Nucleus sampling probability. `None` omits the wire field.
+    pub top_p: Option<f64>,
+}
+
 impl TransportCompat {
     fn merge(defaults: Self, user: Self) -> Self {
         Self {
@@ -275,6 +288,7 @@ impl ProviderCompat {
                 supports_effort: Some(false),
                 ..Default::default()
             },
+            sampling: SamplingCompat::default(),
             image_input: None,
         }
     }
@@ -333,8 +347,26 @@ impl ProviderCompat {
             tools: ToolCompat::merge(defaults.tools, user.tools),
             schema: SchemaCompat::merge(defaults.schema, user.schema),
             reasoning: ReasoningCompat::merge(defaults.reasoning, user.reasoning),
+            sampling: SamplingCompat {
+                temperature: user.sampling.temperature.or(defaults.sampling.temperature),
+                top_p: user.sampling.top_p.or(defaults.sampling.top_p),
+            },
             image_input: user.image_input.or(defaults.image_input),
         }
+    }
+
+    pub fn validate_sampling(&self) -> anyhow::Result<()> {
+        if let Some(temperature) = self.sampling.temperature
+            && (!temperature.is_finite() || !(0.0..=2.0).contains(&temperature))
+        {
+            anyhow::bail!("temperature must be a finite number between 0.0 and 2.0");
+        }
+        if let Some(top_p) = self.sampling.top_p
+            && !(top_p.is_finite() && 0.0 < top_p && top_p <= 1.0)
+        {
+            anyhow::bail!("top_p must be a finite number in (0.0, 1.0]");
+        }
+        Ok(())
     }
 
     // --- Resolved accessors (Option<bool> → bool with false default) ---

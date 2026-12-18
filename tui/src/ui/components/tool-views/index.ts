@@ -21,7 +21,7 @@ import type {
   ListFilesSuccess,
   TodoSuccess,
 } from "../../../tools/types";
-import type { ToolCall } from "../../../tools/runner.types";
+import type { ToolCall } from "../../types";
 import { ArchitectResultView } from "./ArchitectResultView";
 import { BashResultView } from "./BashResultView";
 import { FetchResultView } from "./FetchResultView";
@@ -72,7 +72,9 @@ export function getToolCallTitle(
           : undefined;
     let toolInput = "";
     if (filePath) {
-      toolInput = path.isAbsolute(filePath) ? path.relative(cwd, filePath) : filePath;
+      toolInput = path.isAbsolute(filePath)
+        ? path.relative(cwd, filePath)
+        : filePath;
     } else if (typeof input.command === "string") {
       toolInput = input.command;
     } else if (typeof input.pattern === "string") {
@@ -92,7 +94,7 @@ export function getToolCallTitle(
     // For unknown tools, convert camelCase to readable format
     // Example: "fileWrite" → "File Write", "sendEmail" → "Send Email"
     displayToolName = toolName
-      .replace(/([A-Z])/g, ' $1') // Insert space before capital letters
+      .replace(/([A-Z])/g, " $1") // Insert space before capital letters
       .replace(/^./, (str) => str.toUpperCase()) // Capitalize first letter
       .trim();
 
@@ -179,21 +181,26 @@ export function getToolCallTitle(
 export function getToolResultView(
   toolName: string,
   cwd: string,
-): ((toolCall: ToolCall, cwd: string, expanded: boolean) => React.ReactNode) | undefined {
+):
+  | ((toolCall: ToolCall, cwd: string, expanded: boolean) => React.ReactNode)
+  | undefined {
   if (BBRs_TOOL_NAMES.has(toolName)) {
     return (toolCall, cwd, expanded) =>
       React.createElement(BbrsResultView, {
         result: toolCall.result as Record<string, unknown>,
         cwd,
         expanded,
+        requestId: toolCall.requestId,
       });
   }
 
   switch (toolName) {
     case "bash":
-      return (toolCall) =>
+      return (toolCall, _cwd, expanded) =>
         React.createElement(BashResultView, {
           result: toolCall.result as BashSuccess,
+          expanded,
+          requestId: toolCall.requestId,
         });
     case "fetch":
       return (toolCall) =>
@@ -212,6 +219,7 @@ export function getToolResultView(
           cwd,
           toolCall,
           expanded,
+          requestId: toolCall.requestId,
         });
     case "listFiles":
       return (toolCall) =>
@@ -240,9 +248,10 @@ export function getToolResultView(
           result: toolCall.result as TodoSuccess,
         });
     default:
-      return (toolCall) =>
+      return (toolCall, _cwd, expanded) =>
         React.createElement(MCPResultView, {
           toolCall,
+          expanded,
         });
   }
 }

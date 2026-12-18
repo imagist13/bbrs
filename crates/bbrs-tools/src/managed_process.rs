@@ -4,8 +4,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use bbrs_process::{JobSnapshot, JobStatus, OutputStream, ProcessManager};
 use bbrs_protocol::events::ToolCategory;
+use bbrs_sandbox::{JobSnapshot, JobStatus, OutputStream, ProcessManager};
 use bbrs_types::tool::{JsonSchema, ToolResult};
 
 use crate::Tool;

@@ -1,5 +1,5 @@
-import type { ToolCall } from "../tools/runner.types";
-import { isTerminalToolState } from "../tools/runner.types";
+import type { ToolCall } from "./types";
+import { isTerminalToolState } from "./types";
 import type { UIFeedMessage } from "./types";
 
 export interface ToolGroupEntry {
@@ -40,7 +40,8 @@ export function buildTranscriptParts(
 
   messages.forEach((message, index) => {
     if (message.kind === "api" && message.message.role === "tool") {
-      const call = callsById.get(message.message.tool_call_id);
+      const toolCallId = message.message.tool_call_id;
+      const call = toolCallId ? callsById.get(toolCallId) : undefined;
       if (call && isTerminalToolState(call.status)) {
         if (!currentGroup) {
           currentGroup = { id: `group:${call.requestId}`, entries: [] };
@@ -65,7 +66,9 @@ export function uncommittedToolCalls(
   const displayed = new Set<string>();
   for (const message of messages) {
     if (message.kind === "api" && message.message.role === "tool") {
-      displayed.add(message.message.tool_call_id);
+      if (message.message.tool_call_id) {
+        displayed.add(message.message.tool_call_id);
+      }
     }
   }
   return toolCalls.filter((call) => !displayed.has(call.requestId));

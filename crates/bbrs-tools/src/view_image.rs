@@ -146,6 +146,7 @@ impl Tool for ViewImageTool {
         match self.load_image(&input).await {
             Ok(image_url) => ToolExecutionOutput {
                 result: Self::success_result(file_path),
+                artifact_content: None,
                 follow_up_blocks: vec![ContentBlock::Image { image_url }],
                 presentations: Vec::new(),
             },

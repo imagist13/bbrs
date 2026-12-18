@@ -34,6 +34,22 @@ pub struct CompactConfig {
     #[serde(default = "default_micro_keep_recent")]
     pub micro_keep_recent: usize,
 
+    /// Working-set budget as a percentage of the available input budget.
+    ///
+    /// Older tool-result bodies are externalized when the projected prompt
+    /// exceeds this working set. This is intentionally lower than the hard
+    /// context limit so the agent does not carry nearly the entire context
+    /// window until compaction is unavoidable. Values are clamped to 1..=100;
+    /// set this to 100 to retain results until the hard input budget is hit.
+    #[serde(default = "default_working_set_pct")]
+    pub working_set_pct: u8,
+
+    /// Number of newest tool-result bodies protected while the working-set
+    /// projection is evicting older evidence. This is separate from
+    /// `micro_keep_recent`, which controls legacy transcript microcompaction.
+    #[serde(default = "default_working_set_keep_recent")]
+    pub working_set_keep_recent: usize,
+
     /// Microcompact: gap threshold in seconds for time-based trigger.
     /// When the last assistant message is older than this, microcompact fires.
     #[serde(default = "default_micro_gap_seconds")]
@@ -77,6 +93,8 @@ impl Default for CompactConfig {
             emergency_buffer: default_emergency_buffer(),
             max_failures: default_max_failures(),
             micro_keep_recent: default_micro_keep_recent(),
+            working_set_pct: default_working_set_pct(),
+            working_set_keep_recent: default_working_set_keep_recent(),
             micro_gap_seconds: default_micro_gap_seconds(),
             compactable_tools: default_compactable_tools(),
             autocompact_threshold_pct: None,
@@ -107,6 +125,12 @@ fn default_max_failures() -> u32 {
 }
 fn default_micro_keep_recent() -> usize {
     5
+}
+fn default_working_set_pct() -> u8 {
+    30
+}
+fn default_working_set_keep_recent() -> usize {
+    2
 }
 fn default_micro_gap_seconds() -> u64 {
     3600

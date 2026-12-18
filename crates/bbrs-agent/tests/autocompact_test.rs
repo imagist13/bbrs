@@ -20,7 +20,7 @@ use bbrs_config::compact::CompactConfig;
 use bbrs_providers::{LlmProvider, ProviderError};
 use bbrs_types::compact::CompactTrigger;
 use bbrs_types::llm::{LlmEvent, LlmRequest};
-use bbrs_types::message::{ContentBlock, Message, Role, StopReason, TokenUsage};
+use bbrs_types::message::{ContentBlock, Message, MessageOrigin, Role, StopReason, TokenUsage};
 
 // ── Mock provider ───────────────────────────────────────────────────────────
 
@@ -233,9 +233,11 @@ async fn tc_2_4_12_post_compact_message_structure() {
     // First message is the boundary marker
     assert!(is_compact_boundary(&result.messages[0]));
     assert_eq!(result.messages[0].role, Role::User);
+    assert_eq!(result.messages[0].origin, MessageOrigin::Context);
 
     // Second message is the summary
     assert_eq!(result.messages[1].role, Role::User);
+    assert_eq!(result.messages[1].origin, MessageOrigin::Context);
     match &result.messages[1].content[0] {
         ContentBlock::Text { text } => {
             assert!(text.contains("Detailed summary here"));

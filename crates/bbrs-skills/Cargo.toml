@@ -10,7 +10,7 @@ repository.workspace = true
 bbrs-types.workspace   = true
 bbrs-config.workspace  = true
 bbrs-mcp.workspace     = true
-bbrs-process.workspace = true
+bbrs-sandbox.workspace = true
 
 tracing.workspace      = true
 serde.workspace        = true

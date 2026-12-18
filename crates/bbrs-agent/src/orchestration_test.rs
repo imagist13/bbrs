@@ -124,8 +124,8 @@ mod tests {
 
     // -- execute_single integration tests (deferred tool hint) ----------------
 
-    use bbrs_tools::Tool;
     use bbrs_tools::registry::ToolRegistry;
+    use bbrs_tools::{Tool, ToolExecutionOutput};
 
     struct MockDeferredTool {
         schema: serde_json::Value,
@@ -199,6 +199,50 @@ mod tests {
         }
         fn category(&self) -> bbrs_protocol::events::ToolCategory {
             bbrs_protocol::events::ToolCategory::Exec
+        }
+    }
+
+    struct MockArtifactViewTool;
+
+    #[async_trait::async_trait]
+    impl Tool for MockArtifactViewTool {
+        fn name(&self) -> &str {
+            "MockArtifactView"
+        }
+
+        fn description(&self) -> &str {
+            "A mock tool with a bounded model view and full retained output"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({"type": "object", "properties": {}})
+        }
+
+        fn is_concurrency_safe(&self, _input: &serde_json::Value) -> bool {
+            true
+        }
+
+        async fn execute(&self, _input: serde_json::Value) -> bbrs_types::tool::ToolResult {
+            bbrs_types::tool::ToolResult {
+                content: "full retained output".to_string(),
+                is_error: false,
+            }
+        }
+
+        async fn execute_with_follow_up(&self, _input: serde_json::Value) -> ToolExecutionOutput {
+            ToolExecutionOutput {
+                result: bbrs_types::tool::ToolResult {
+                    content: "bounded model view".to_string(),
+                    is_error: false,
+                },
+                artifact_content: Some("full retained output".to_string()),
+                follow_up_blocks: Vec::new(),
+                presentations: Vec::new(),
+            }
+        }
+
+        fn category(&self) -> bbrs_protocol::events::ToolCategory {
+            bbrs_protocol::events::ToolCategory::Info
         }
     }
 
@@ -292,6 +336,55 @@ mod tests {
             assert!(!content.contains("ToolSearch"));
         } else {
             panic!("expected ToolResult");
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_single_routes_bounded_view_and_full_artifact_separately() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(MockArtifactViewTool));
+        let call = ContentBlock::ToolUse {
+            id: "artifact_view_1".into(),
+            name: "MockArtifactView".into(),
+            input: json!({}),
+            extra: None,
+        };
+        let execution = execute_single(&registry, &call, None, bbrs_compact::CompactLevel::Off, false, None).await;
+        assert_eq!(execution.artifact_content.as_deref(), Some("full retained output"));
+        if let ContentBlock::ToolResult { content, .. } = &execution.block {
+            assert_eq!(content, "bounded model view");
+        } else {
+            panic!("expected ToolResult");
+        }
+
+        let mut artifact_contents = BTreeMap::new();
+        record_artifact_content(&mut artifact_contents, &execution);
+        assert_eq!(
+            artifact_contents.get("artifact_view_1").map(String::as_str),
+            Some("full retained output")
+        );
+    }
+
+    #[test]
+    fn safety_guard_blocks_destructive_commands_even_with_auto_approve() {
+        let confirmer = Arc::new(Mutex::new(ToolConfirmer::new(true, vec!["ExecCommand".into()])));
+        let call = ContentBlock::ToolUse {
+            id: "blocked_git".into(),
+            name: "ExecCommand".into(),
+            input: json!({"cmd": "git checkout -- tui/src/ui/App.tsx"}),
+            extra: None,
+        };
+
+        let denied = confirm_call(&confirmer, &call)
+            .expect("guard denial should not abort the run")
+            .expect("destructive command must be denied");
+        match denied {
+            ContentBlock::ToolResult { content, is_error, .. } => {
+                assert!(is_error);
+                assert!(content.contains("bbrs safety guard"));
+                assert!(content.contains("git checkout"));
+            }
+            _ => panic!("expected denied tool result"),
         }
     }
 

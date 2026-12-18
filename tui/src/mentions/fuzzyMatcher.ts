@@ -22,8 +22,39 @@ const MAX_RESULTS = 20;
  */
 const MIN_SCORE = -10000;
 
+interface PreparedEntry {
+  entry: FileEntry;
+  target: ReturnType<typeof Fuzzysort.prepare>;
+}
+
+const preparedCache = new WeakMap<FileEntry[], PreparedEntry[]>();
+
+function getPreparedEntries(entries: FileEntry[]): PreparedEntry[] {
+  const cached = preparedCache.get(entries);
+  if (cached) {
+    return cached;
+  }
+  const prepared = entries.map((entry) => ({
+    entry,
+    target: Fuzzysort.prepare(entry.path),
+  }));
+  preparedCache.set(entries, prepared);
+  return prepared;
+}
+
+function displayEntry(entry: FileEntry): FileEntry {
+  // Add trailing slash to directories for clear indication
+  if (entry.type === "directory" && !entry.path.endsWith("/")) {
+    return { ...entry, path: entry.path + "/" };
+  }
+  return entry;
+}
+
 /**
  * Perform fuzzy search on file entries
+ *
+ * Targets are prepared once per entries array and reused across keystrokes,
+ * which keeps large repositories responsive during autocomplete.
  *
  * @param query - The search query (e.g., "src/util" or "uti")
  * @param entries - Array of file entries to search through
@@ -41,15 +72,11 @@ const MIN_SCORE = -10000;
  */
 export function fuzzyMatch(query: string, entries: FileEntry[]): FileEntry[] {
   if (!query || query.trim().length === 0) {
-    // No query = return first N files as-is
-    return entries.slice(0, MAX_RESULTS);
+    // No query = return first N files
+    return entries.slice(0, MAX_RESULTS).map(displayEntry);
   }
 
-  // Prepare targets for fuzzysort (need to extract path strings)
-  const prepared = entries.map((entry) => ({
-    entry,
-    target: Fuzzysort.prepare(entry.path),
-  }));
+  const prepared = getPreparedEntries(entries);
 
   // Perform fuzzy search
   const results = Fuzzysort.go(query, prepared, {
@@ -59,18 +86,5 @@ export function fuzzyMatch(query: string, entries: FileEntry[]): FileEntry[] {
   });
 
   // Transform fuzzysort results to our format
-  return results.map((result) => {
-    const entry = result.obj.entry;
-
-    // Add trailing slash to directories for clear indication
-    // This ensures directories always show with proper path format
-    if (entry.type === "directory" && !entry.path.endsWith("/")) {
-      return {
-        ...entry,
-        path: entry.path + "/",
-      };
-    }
-
-    return entry;
-  });
+  return results.map((result) => displayEntry(result.obj.entry));
 }

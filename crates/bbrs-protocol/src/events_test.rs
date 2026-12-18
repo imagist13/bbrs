@@ -171,6 +171,26 @@ mod tests {
     }
 
     #[test]
+    fn test_usage_event_serialization() {
+        let event = ProtocolEvent::Usage {
+            msg_id: "m1".to_string(),
+            usage: Usage {
+                input_tokens: 1200,
+                output_tokens: 300,
+                cache_read_tokens: Some(400),
+                cache_write_tokens: None,
+            },
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "usage");
+        assert_eq!(json["msg_id"], "m1");
+        assert_eq!(json["usage"]["input_tokens"], 1200);
+        assert_eq!(json["usage"]["output_tokens"], 300);
+        assert_eq!(json["usage"]["cache_read_tokens"], 400);
+        assert!(json["usage"].get("cache_write_tokens").is_none());
+    }
+
+    #[test]
     fn test_stream_end_with_usage() {
         let event = ProtocolEvent::StreamEnd {
             msg_id: "m1".to_string(),

@@ -9,6 +9,7 @@ const mockAppState: AppState = {
   isLLMGenerating: false,
   sessionId: "test-session",
   messages: [],
+  streamingMessages: [],
   toolCalls: [],
   currentApprovalMode: "default" as const,
   tokenUsage: EMPTY_TOKEN_USAGE,
@@ -21,6 +22,7 @@ const mockAppActions: AppActions = {
   createAbortController: vi.fn(() => new AbortController()),
   startRequest: vi.fn(),
   updateLLMMessage: vi.fn(),
+  discardStreamingMessage: vi.fn(),
   abort: vi.fn(),
   setLLMGenerating: vi.fn(),
   setError: vi.fn(),
@@ -32,6 +34,7 @@ const mockAppActions: AppActions = {
   completeCommandCall: vi.fn(),
   clearSession: vi.fn(),
   updateTokenUsage: vi.fn(),
+  syncTokenUsage: vi.fn(),
   addCompactionNotice: vi.fn(),
   updateMCPServer: vi.fn(),
 };
@@ -290,6 +293,93 @@ describe("PromptInput - Comprehensive Tests", () => {
 
       expect(lastFrame()).toContain("ok");
       expect(lastFrame()).not.toContain("0;12;5");
+    });
+
+    it("ignores coalesced and decimal-only mouse reports", async () => {
+      const { stdin, lastFrame } = render(
+        <PromptInput
+          onSubmit={vi.fn()}
+          onExit={mockOnExit}
+          cwd={process.cwd()}
+          onCycleApprovalMode={() => {}}
+          state={mockAppState}
+          actions={mockAppActions}
+          onExecuteCommand={mockOnExecuteCommand}
+        />,
+      );
+
+      stdin.write("keep");
+      stdin.write("[555555;20;20M[444444;46;8M[;40;28M[21;27m[65;10;12M");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(lastFrame()).toContain("keep");
+      expect(lastFrame()).not.toContain("555555");
+      expect(lastFrame()).not.toContain("444444");
+      expect(lastFrame()).not.toContain("21;27");
+    });
+
+    it("moves and deletes by code point so surrogate pairs stay intact", async () => {
+      const onSubmit = vi.fn();
+      const { stdin } = render(
+        <PromptInput
+          onSubmit={onSubmit}
+          onExit={mockOnExit}
+          cwd={process.cwd()}
+          onCycleApprovalMode={() => {}}
+          state={mockAppState}
+          actions={mockAppActions}
+          onExecuteCommand={mockOnExecuteCommand}
+        />,
+      );
+
+      stdin.write("a😀b");
+      stdin.write("\x7f"); // backspace removes "b"
+      stdin.write(String.fromCharCode(27) + "[D"); // left arrow skips the emoji
+      stdin.write("X");
+      stdin.write("\r");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(onSubmit).toHaveBeenCalledWith("aX😀");
+    });
+
+    it("shows a transient notice message in the help bar", () => {
+      const { lastFrame } = render(
+        <PromptInput
+          onSubmit={vi.fn()}
+          onExit={mockOnExit}
+          cwd={process.cwd()}
+          onCycleApprovalMode={() => {}}
+          state={mockAppState}
+          actions={mockAppActions}
+          onExecuteCommand={mockOnExecuteCommand}
+          notice="Copied code block (3 lines)"
+        />,
+      );
+      expect(lastFrame()).toContain("Copied code block (3 lines)");
+    });
+
+    it("scrolls the prompt box internally for long multi-line input", async () => {
+      const { stdin, lastFrame } = render(
+        <PromptInput
+          onSubmit={vi.fn()}
+          onExit={mockOnExit}
+          cwd={process.cwd()}
+          onCycleApprovalMode={() => {}}
+          state={mockAppState}
+          actions={mockAppActions}
+          onExecuteCommand={mockOnExecuteCommand}
+        />,
+      );
+      const pasted = Array.from(
+        { length: 10 },
+        (_, index) => `line ${index + 1}`,
+      ).join("\n");
+      stdin.write(pasted);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("more lines");
+      expect(frame).toContain("line 10");
+      expect(frame).not.toContain("line 1\n");
     });
   });
 });
