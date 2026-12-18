@@ -1,6 +1,6 @@
 {
   "name": "bbrs-tui",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "private": true,
   "description": "The Ink-based terminal UI for bbrs",
   "type": "module",

@@ -3,6 +3,34 @@
 > This changelog continues upstream history. Entries before the bbrs fork refer to
 > [iOfficeAI/aionrs](https://github.com/iOfficeAI/aionrs).
 
+## [0.2.12](https://github.com/imagist13/bbrs/compare/v0.2.11...v0.2.12) (2026-12-18)
+
+
+### Features
+
+* add Ink-based bbrs TUI ([1da1087](https://github.com/imagist13/bbrs/commit/1da1087c65df2f963ae84755aefb006f6d4b5156))
+* improve agent runtime, memory safeguards, and transcript handling ([c118a05](https://github.com/imagist13/bbrs/commit/c118a0567b9401563659033f414bd603a8700849))
+* overhaul agent runtime and sandbox execution ([3ef9fe4](https://github.com/imagist13/bbrs/commit/3ef9fe471573eced06f6b66bc635c58be68980c8))
+* rebuild bbrs TUI from mini-kode fork ([84f3303](https://github.com/imagist13/bbrs/commit/84f3303dee1d111dc329b20cf0a07ac67bd95e43))
+* ship integrated buckyball terminal application ([3c496c0](https://github.com/imagist13/bbrs/commit/3c496c0d80bffbbf54096cf1f84692f839b4deab))
+
+
+### Bug Fixes
+
+* enable lists feature for just recipes ([d6a1138](https://github.com/imagist13/bbrs/commit/d6a1138b91dca0a2639aaa26f662351165534469))
+* keep buckyball launcher visible to existing terminals ([9a83add](https://github.com/imagist13/bbrs/commit/9a83add6b715fe40f3bb6accac7051d13e5c5bd3))
+* rename provider snapshots for bbrs crate ([a3f8253](https://github.com/imagist13/bbrs/commit/a3f8253b866d9e42f9a5d7841d5b53e373ce094f))
+
+
+### Code Refactoring
+
+* separate test-only code from production modules ([c85feb2](https://github.com/imagist13/bbrs/commit/c85feb24080c95d05419512b4790dcc30cb2b59b))
+
+
+### Documentation
+
+* refresh fork status and BBUI integration notes ([99bf608](https://github.com/imagist13/bbrs/commit/99bf6081988a4a2bbc7a6c115e87434625b5d7ca))
+
 ## [0.2.11](https://github.com/iOfficeAI/aionrs/compare/v0.2.10...v0.2.11) (2026-08-13)
 
 
